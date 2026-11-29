@@ -1,6 +1,6 @@
 import { prisma } from './db.js';
 import { getSettings, setSetting } from './settings.js';
-import { cardHasBingo, cardsHaveBingo, generateCard, shuffleDeck, winningCardFor } from './bingo.js';
+import { buildCardPool, cardHasBingo, cardsHaveBingo, generateCard, shuffleDeck, winningCardFor } from './bingo.js';
 import { emptyMarks, markCard, markCalledNumbers, unmarkCard } from './marking.js';
 import { broadcast, broadcastState, emitToUser } from './realtime.js';
 import { AppError } from './util.js';
@@ -119,7 +119,8 @@ function winnerCardFor(player) {
 }
 
 function cardForSlot(round, slot) {
-  return generateCard((round.seed + slot * 7919) >>> 0);
+  // All seats share one pre-built pool, so every column in the round is unique.
+  return round.cardPool?.[slot - 1] || generateCard((round.seed + slot * 7919) >>> 0);
 }
 
 async function seatPlannedBot(round, plan) {
@@ -244,7 +245,6 @@ export function getPublicState() {
       playersCount: 0,
       cardsCount: 0,
       playerCount: 0,
-      realCount: 0,
       players: [],
       calledNumbers: [],
       prizePool: 0,
@@ -278,7 +278,6 @@ export function getPublicState() {
     playersCount: cards.length,
     cardsCount: cards.length,
     playerCount: round.players.length,
-    realCount: round.players.filter((p) => !p.isBot).length,
     players: cards,
     calledNumbers: [...round.called],
     lastCalled: round.lastCalled,
@@ -416,6 +415,7 @@ async function createRound() {
         forcedWinnerId: forced?.type === 'user' ? forced.userId : null,
       },
     });
+    const seed = game.id * 2654435761;
 
     const round = {
       id: game.id,
@@ -425,7 +425,8 @@ async function createRound() {
       botAuto,
       botFloor: botAuto && botCount > 2 ? Math.max(1, Math.round(botCount * 0.15)) : 0,
       removedBotIds: [],
-      seed: game.id * 2654435761,
+      seed,
+      cardPool: buildCardPool(seed),
       botPlan: [],
       players: [],
       called: new Set(),
@@ -497,6 +498,21 @@ export async function applyWinnerToCurrentRound(override) {
   round.forcedWinAt = 0;
   round.forcedBingoAt = 0;
   round.humanBingoAt = 0;
+
+  // A mid-round override can only guarantee its winner if nobody else already
+  // has a visible bingo. Returning null queues the override for the next round
+  // instead of letting the selected player steal an already-completed card.
+  if (
+    round.status === 'CALLING' &&
+    round.players.some(
+      (player) =>
+        !player.isBot &&
+        (override.type !== 'user' || player.userId !== override.userId) &&
+        cardHasBingo(player.cards, round.called),
+    )
+  ) {
+    return null;
+  }
 
   if (override.type === 'user') {
     if (round.status === 'CALLING' && !round.players.some((p) => p.userId === override.userId)) {
@@ -592,7 +608,8 @@ async function callNextNumber() {
   if (!round || round.status !== 'CALLING') return;
 
   // A forced winner gets a planned two-pattern win on a normal-looking draw.
-  // Bots are not treated as blockers because scheduleBotClaims holds them back.
+  // Real players' cards are protected so nobody else completes a winning
+  // pattern; bots are not blockers because scheduleBotClaims holds them back.
   let number = chooseForcedNumber({
     deck: round.deck,
     called: round.called,
@@ -607,7 +624,7 @@ async function callNextNumber() {
   }
   if (number == null) number = round.deck.pop();
   if (!number) {
-    await finishRound(null, 'exhausted');
+    await finishRound(null);
     return;
   }
   round.called.add(number);
@@ -634,7 +651,7 @@ function scheduleBotClaims() {
         if (!round.forcedBingoAt) round.forcedBingoAt = now;
         if (now - round.forcedBingoAt >= 10000) {
           markCalledNumbers(forced.cards, ensureMarks(forced), round.called);
-          finishRound(forced, 'auto').catch((err) =>
+          finishRound(forced).catch((err) =>
             console.error('[engine] forced settlement failed:', err.message),
           );
         }
@@ -670,7 +687,7 @@ function scheduleBotClaims() {
       player.claimAt = now + 2800 + Math.random() * 2800;
     } else if (now >= player.claimAt) {
       player.claimed = true;
-      finishRound(player, 'bot').catch((err) =>
+      finishRound(player).catch((err) =>
         console.error('[engine] bot settlement failed:', err.message),
       );
       return;
@@ -678,7 +695,7 @@ function scheduleBotClaims() {
   }
 }
 
-async function finishRound(triggerPlayer, reason) {
+async function finishRound(triggerPlayer) {
   const round = state.current;
   if (!round || round.status !== 'CALLING') return;
   const previous = {
@@ -837,13 +854,14 @@ async function finishRound(triggerPlayer, reason) {
     });
   }
 
+  // Never include why the round ended (claim/bot/auto/exhausted): it would
+  // tell players that a bot or a forced auto-settlement won.
   broadcast('game:ended', {
     roundId: round.id,
     winners: round.winners,
     winnerIds: round.winnerIds,
     prizePool: pool,
     offeredPrizePool: round.offeredPrizePool,
-    reason,
   });
   broadcastAll();
 }
@@ -1224,6 +1242,15 @@ export async function claimBingo(user) {
   }
   if (!player) throw new AppError('በዚህ ዙር አይጫወቱም።');
 
+  // A forced round belongs to the selected player. The draw never completes a
+  // real opponent's second pattern, so this only catches a mid-round override
+  // or a manual-marking edge. Use the ordinary rejected-claim message so the
+  // player cannot tell that an override is active.
+  const forcedPlayer = forcedPlayerFor(round);
+  if (round.forcedWinner && forcedPlayer && player !== forcedPlayer) {
+    throw new AppError('የተሳሳተ ጥያቄ — እስካሁን ቢንጎ የለዎትም። ጨዋታውን ይቀጥሉ።');
+  }
+
   // Auto Marking players are judged on every called number, so a mark the
   // server has not applied yet can never cost them a valid claim.
   if (player.autoMark !== false) markCalledNumbers(player.cards, ensureMarks(player), round.called);
@@ -1231,7 +1258,7 @@ export async function claimBingo(user) {
     throw new AppError('የተሳሳተ ጥያቄ — እስካሁን ቢንጎ የለዎትም። ጨዋታውን ይቀጥሉ።');
   }
 
-  await finishRound(player, 'claim');
+  await finishRound(player);
   return { ok: true, winners: round.winners, state: getStateForUser(user.id) };
 }
 

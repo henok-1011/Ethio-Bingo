@@ -42,44 +42,95 @@ export function botJoinDelays(count, windowMs, random = Math.random) {
   });
 }
 
-// Real male Ethiopian first names. Bots use a first name only, with a chat
-// emoji on some of them, so they look like ordinary player display names.
-const BOT_FIRST_NAMES = [
-  'Abebe', 'Abel', 'Abrham', 'Addisu', 'Alemayehu', 'Amanuel', 'Amare', 'Ayele',
-  'Bekele', 'Bereket', 'Binyam', 'Biruk', 'Chala', 'Dagmawi', 'Daniel', 'Dawit',
-  'Endale', 'Eyob', 'Fasil', 'Fikru', 'Gebre', 'Getachew', 'Girma', 'Girmay',
-  'Habte', 'Hagos', 'Haile', 'Hailu', 'Henok', 'Kidane', 'Lemma', 'Mamo',
-  'Mekonnen', 'Meles', 'Mengistu', 'Mulugeta', 'Nahom', 'Natnael', 'Nebiyu',
-  'Negash', 'Negusse', 'Petros', 'Robel', 'Samuel', 'Solomon', 'Tadesse', 'Tekle',
-  'Tesfaye', 'Tewodros', 'Tomas', 'Worku', 'Yared', 'Yohannes', 'Yonas', 'Zewdu',
+// Real Ethiopian male names: formal first names plus the short forms friends
+// actually use. No "Lucky", "King" or "Boss" style handles.
+const BOT_NAMES = [
+  // Formal first names.
+  'Abdi', 'Abdisa', 'Abebe', 'Abel', 'Abera', 'Abubeker', 'Abrham', 'Adane',
+  'Addisu', 'Adem', 'Admasu', 'Adugna', 'Aklilu', 'Alemayehu', 'Alemu', 'Alemseged',
+  'Amanuel', 'Amare', 'Araya', 'Assefa', 'Ayalew', 'Ayele', 'Bantie', 'Befekadu',
+  'Bekele', 'Belay', 'Bereket', 'Beyene', 'Binyam', 'Biruk', 'Bisrat', 'Boru',
+  'Chala', 'Daba', 'Dadi', 'Dagmawi', 'Dagne', 'Daniel', 'Dawit', 'Degefa',
+  'Demeke', 'Dereje', 'Desalegn', 'Desta', 'Dugasa', 'Dinku', 'Diriba', 'Dula',
+  'Ejigu', 'Elias', 'Endale', 'Ermias', 'Eshetu', 'Eyob', 'Fasil', 'Fekadu',
+  'Feyisa', 'Fikru', 'Gadisa', 'Gashaw', 'Gebre', 'Gemechu', 'Getachew', 'Getu',
+  'Girma', 'Girmay', 'Gizaw', 'Gudeta', 'Guta', 'Habtamu', 'Habte', 'Hagos',
+  'Haile', 'Hailu', 'Hassen', 'Henok', 'Ibrahim', 'Jemal', 'Kassa', 'Kebede',
+  'Kedir', 'Kefyalew', 'Kelemu', 'Kidane', 'Kiflom', 'Lema', 'Lemma', 'Lulseged',
+  'Mamo', 'Mekbib', 'Mekonnen', 'Melaku', 'Meles', 'Mengistu', 'Mesfin', 'Mikael',
+  'Misganaw', 'Mohammed', 'Molla', 'Mubarek', 'Mulugeta', 'Mustafa', 'Nahom',
+  'Natnael', 'Nebiyu', 'Nega', 'Negasi', 'Negash', 'Negusse', 'Nigussie', 'Oumer',
+  'Petros', 'Reda', 'Regassa', 'Robel', 'Samuel', 'Sebsibe', 'Shiferaw', 'Siraj',
+  'Sisay', 'Solomon', 'Sultan', 'Tadesse', 'Tamiru', 'Tarekegn', 'Taye', 'Tekle',
+  'Tesfaye', 'Teshome', 'Tessema', 'Tewodros', 'Tilahun', 'Tiruneh', 'Tomas',
+  'Tsegaye', 'Wendimu', 'Wolde', 'Wondimu', 'Worku', 'Yared', 'Yasin', 'Yemane',
+  'Yetbarek', 'Yilma', 'Yohannes', 'Yonas', 'Zeleke', 'Zerihun', 'Zewdu',
+  // Short forms and nicknames.
+  'Abi', 'Abu', 'Addu', 'Adu', 'Aki', 'Aman', 'Ashu', 'Beka',
+  'Bini', 'Biru', 'Chali', 'Dagi', 'Dani', 'Dawi', 'Degu', 'Dima',
+  'Eli', 'Endi', 'Eri', 'Eshu', 'Eyo', 'Fasi', 'Feku', 'Gada',
+  'Gash', 'Gemi', 'Geta', 'Gima', 'Habi', 'Ibra', 'Jama', 'Jema',
+  'Jirata', 'Joni', 'Kebe', 'Kedi', 'Kefa', 'Kele', 'Kifa', 'Meki',
+  'Meku', 'Mesay', 'Miko', 'Mola', 'Mosi', 'Muba', 'Nati', 'Nebi',
+  'Negi', 'Negu', 'Robi', 'Sami', 'Sebi', 'Sefa', 'Sira', 'Sisa',
+  'Soli', 'Tadi', 'Tami', 'Tedi', 'Tefi', 'Tesi', 'Tila', 'Tiri',
+  'Tola', 'Toma', 'Wale', 'Wodi', 'Yare', 'Yasi', 'Yema', 'Yeti',
+  'Yila', 'Yoni', 'Zeki', 'Zeri', 'Zewi',
 ];
 
-const BOT_EMOJIS = ['🔥', '⚡', '🎯', '⭐', '💎', '👑', '🎲', '🚀', '🏆', '🦁', '🌟', '💫', '🍀', '🎉', '😎'];
+const BOT_EMOJIS = [
+  '🔥', '⚡', '⭐', '💎', '👑', '🎲', '🚀', '🏆',
+  '🦁', '🌟', '💫', '🍀', '🎉', '😎', '🎯', '💥',
+  '✨', '🏅', '💠', '🔷', '🔶', '🌠', '🦅', '🐺',
+  '🐯', '🦊', '🐉', '🌊', '🎧', '🎮', '⚽', '🏀',
+  '💯', '🔱',
+];
+
+// Most display names stay plain; one in four gets a short emoji tail. Among
+// those, about a third carry two or three different emojis, which is common in
+// real chat-app names without looking like a bot label.
+const EMOJI_CHANCE = 0.25;
+const DOUBLE_EMOJI_CHANCE = 0.27;
+const TRIPLE_EMOJI_CHANCE = 0.08;
+
+function emojiSuffix(random) {
+  const roll = random();
+  const count =
+    roll < TRIPLE_EMOJI_CHANCE
+      ? 3
+      : roll < TRIPLE_EMOJI_CHANCE + DOUBLE_EMOJI_CHANCE
+        ? 2
+        : 1;
+  const pool = [...BOT_EMOJIS];
+  const picked = [];
+  for (let index = 0; index < count; index += 1) {
+    const pick = Math.min(pool.length - 1, Math.max(0, Math.floor(random() * pool.length)));
+    picked.push(pool[pick]);
+    pool.splice(pick, 1);
+  }
+  return picked.join('');
+}
 
 /**
- * Picks an unused male Ethiopian first name. About a third of bots get an emoji
- * suffix, mimicking the display names many real players use in chat apps. If a
- * table ever exceeds the name pool, it reuses a first name instead of falling
- * back to a numbered player label.
+ * Picks an unused Ethiopian male name, using either a formal first name or a
+ * natural short form. About a quarter of names get a one-to-three emoji tail,
+ * mimicking real chat-app display names. If a table ever exceeds the name
+ * pool, it reuses a name instead of falling back to a numbered player label.
  */
 export function randomBotName(used = new Set(), random = Math.random) {
-  const available = BOT_FIRST_NAMES.filter((first) => {
+  const available = BOT_NAMES.filter((first) => {
     if (used.has(first)) return false;
     for (const name of used) {
       if (String(name).startsWith(`${first} `)) return false;
     }
     return true;
   });
-  const pool = available.length ? available : BOT_FIRST_NAMES;
+  const pool = available.length ? available : BOT_NAMES;
   const index = Math.min(pool.length - 1, Math.max(0, Math.floor(random() * pool.length)));
   const first = pool[index];
   let name = first;
-  if (random() >= 0.62) {
-    const emojiIndex = Math.min(
-      BOT_EMOJIS.length - 1,
-      Math.max(0, Math.floor(random() * BOT_EMOJIS.length)),
-    );
-    name = `${first} ${BOT_EMOJIS[emojiIndex]}`;
+  if (random() < EMOJI_CHANCE) {
+    name = `${first} ${emojiSuffix(random)}`;
   }
   used.add(name);
   return name;

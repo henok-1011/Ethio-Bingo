@@ -44,7 +44,7 @@ const done = new Promise((resolve) => {
       const ok = patterns.length === 2 && forcedOk;
       if (!ok) failures += 1;
       const g = await prisma.game.findUnique({ where: { id: payload.roundId }, include: { calledNumbers: true } }).catch(() => null);
-      console.log(`round ${index + 1} forced=${p.type}${p.manual ? '(manual)' : ''} reason=${payload.reason} winner=${w?.name} calls=${g?.calledNumbers?.length} patterns=[${patterns}] ${ok ? 'OK' : 'FAIL'}`);
+      console.log(`round ${index + 1} forced=${p.type}${p.manual ? '(manual)' : ''} winner=${w?.name} calls=${g?.calledNumbers?.length} patterns=[${patterns}] ${ok ? 'OK' : 'FAIL'}`);
       index += 1;
       if (index >= plan.length) resolve();
       else await applyPlan();

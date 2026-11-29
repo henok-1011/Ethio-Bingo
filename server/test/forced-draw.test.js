@@ -262,6 +262,75 @@ test('a planned forced win lands on the target call with exactly two patterns an
   assert.equal(cardHeavyTail, 0);
 });
 
+// Deterministic PRNG so the full-round regression below always plays the same.
+function seededRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function seededDeck(random) {
+  const deck = Array.from({ length: 75 }, (_, i) => i + 1);
+  for (let i = deck.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+
+test('a forced win never gives a real opponent a winning pattern', async () => {
+  const { buildCardPool, completedPatterns } = await import('../src/bingo.js');
+  const rounds = 8;
+  for (let round = 0; round < rounds; round += 1) {
+    const random = seededRandom(9000 + round);
+    const pool = buildCardPool(9000 + round);
+    const forced = { id: 1, isBot: false, cards: [pool[0]] };
+    const opponents = Array.from({ length: 10 }, (_, index) => ({
+      id: index + 2,
+      isBot: false,
+      cards: [pool[index + 1]],
+    }));
+    const players = [forced, ...opponents];
+    const deck = seededDeck(random);
+    const called = new Set();
+    const target = 30 + (round % 7);
+    let wonAt = 0;
+
+    while (deck.length) {
+      let number = chooseForcedNumber({
+        deck,
+        called,
+        players,
+        forcedPlayer: forced,
+        targetCalled: target,
+        random,
+      });
+      if (number == null) number = deck[deck.length - 1];
+      deck.splice(deck.indexOf(number), 1);
+      called.add(number);
+
+      const opponentWon = opponents.some((opponent) => cardHasBingo(opponent.cards, called));
+      assert.equal(
+        opponentWon,
+        false,
+        `round ${round}, call ${called.size}: a real opponent completed a winning pattern`,
+      );
+      if (cardHasBingo(forced.cards, called)) {
+        wonAt = called.size;
+        break;
+      }
+    }
+
+    assert.ok(wonAt >= target, `round ${round} won at ${wonAt}, before target ${target}`);
+    assert.ok(wonAt <= target + 10, `round ${round} dragged to ${wonAt} calls (target ${target})`);
+    assert.equal(completedPatterns(forced.cards[0], called).length, 2);
+  }
+});
+
 test('after the forced player has bingo, calls avoid their card', async () => {
   const forced = player(1, FORCED_CARD);
   const called = new Set([1, 2, 3, 4, 5, 17, 49, 65]);

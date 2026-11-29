@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCardPool,
   cardHasBingo,
   cardsHaveBingo,
   completedPatternCells,
@@ -101,6 +102,38 @@ test('player bingo is checked card by card, not by mixing marks', () => {
   // One card completing both patterns is a real win.
   marks[0].add(61);
   assert.equal(cardsHaveBingo(cards, marks), true);
+});
+
+test('a round of cards has no shared columns or duplicate cards', () => {
+  const pool = buildCardPool(12345);
+  assert.equal(pool.length, 432);
+
+  for (let col = 0; col < 5; col += 1) {
+    const columns = new Set(pool.map((card) => card[col].join(',')));
+    assert.equal(columns.size, pool.length, `column ${col} must be unique across the round`);
+  }
+
+  const cards = new Set();
+  const ranges = [
+    [1, 15],
+    [16, 30],
+    [31, 45],
+    [46, 60],
+    [61, 75],
+  ];
+  for (const card of pool) {
+    assert.equal(card[2][2], 0);
+    for (let col = 0; col < 5; col += 1) {
+      const values = card[col].filter((number) => number !== 0);
+      assert.equal(values.length, col === 2 ? 4 : 5);
+      for (const number of values) {
+        assert.ok(number >= ranges[col][0] && number <= ranges[col][1]);
+      }
+    }
+    const key = JSON.stringify(card);
+    assert.equal(cards.has(key), false, 'two cards in a round must not be identical');
+    cards.add(key);
+  }
 });
 
 test('a result card highlights only completed winning patterns, never a column', () => {

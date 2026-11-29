@@ -45,6 +45,31 @@ export function generateCard(seed = null) {
   return card;
 }
 
+/**
+ * Builds the 432 cards for one round. Every B, I, N, G and O column is unique
+ * across the whole pool, so two cards can never look alike even when one player
+ * buys several. A seed makes the pool repeatable for the same round.
+ */
+export function buildCardPool(seed, slots = 432) {
+  const used = Array.from({ length: 5 }, () => new Set());
+  const pool = [];
+  for (let slot = 1; slot <= slots; slot += 1) {
+    for (let attempt = 0; ; attempt += 1) {
+      // 7919 spaces the base cards; 104729 re-rolls one that collides. Both are
+      // prime so nearby slots do not walk through correlated card patterns.
+      const card = generateCard((seed + slot * 7919 + attempt * 104729) >>> 0);
+      const columns = card.map((column) => column.join(','));
+      if (columns.every((key, col) => !used[col].has(key))) {
+        columns.forEach((key, col) => used[col].add(key));
+        pool.push(card);
+        break;
+      }
+      if (attempt >= 1000) throw new Error('unable to build a unique card pool');
+    }
+  }
+  return pool;
+}
+
 export function isMarked(card, calledSet) {
   return card.map((column) => column.map((n) => n === 0 || calledSet.has(n)));
 }

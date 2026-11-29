@@ -44,17 +44,54 @@ test('bot join timing stays inside short and long buying windows', () => {
   assert.deepEqual(botJoinDelays(3, 0), []);
 });
 
-test('bot names are unique male first names with no family names or numbers', () => {
+function emojiCount(name) {
+  const suffix = name.split(' ')[1] || '';
+  return [...suffix].filter((char) => /\p{Extended_Pictographic}/u.test(char)).length;
+}
+
+test('bot names use a large pool of formal names and natural short forms', () => {
   const used = new Set();
-  for (let index = 0; index < 50; index += 1) {
+  for (let index = 0; index < 150; index += 1) {
     const name = randomBotName(used, () => 0.5);
     assert.match(name, /^[A-Z][a-z]+$/);
-    assert.doesNotMatch(name, /Player|\d|Lucky/i);
+    assert.doesNotMatch(name, /Player|\d|Lucky|King|Boss/i);
   }
-  assert.equal(used.size, 50);
+  assert.equal(used.size, 150);
 });
 
-test('some bot first names carry a chat emoji', () => {
-  const name = randomBotName(new Set(), () => 0.9);
-  assert.match(name, /^[A-Z][a-z]+ [^A-Za-z0-9\s]+$/u);
+test('emoji names are uncommon and can carry one to three emojis', () => {
+  const plain = randomBotName(new Set(), () => 0.5);
+  assert.match(plain, /^[A-Z][a-z]+$/);
+
+  const tripleValues = [0, 0.1, 0.01, 0.1, 0.1, 0.1];
+  const triple = randomBotName(new Set(), () => tripleValues.shift() ?? 0.5);
+  assert.equal(emojiCount(triple), 3);
+
+  const doubleValues = [0, 0.1, 0.1, 0.1, 0.1];
+  const double = randomBotName(new Set(), () => doubleValues.shift() ?? 0.5);
+  assert.equal(emojiCount(double), 2);
+
+  const singleValues = [0, 0.1, 0.9, 0.1];
+  const single = randomBotName(new Set(), () => singleValues.shift() ?? 0.5);
+  assert.equal(emojiCount(single), 1);
+});
+
+test('most bot names stay plain', () => {
+  let seed = 123456789;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  let emojiNames = 0;
+  let multi = 0;
+  const total = 300;
+  for (let index = 0; index < total; index += 1) {
+    const name = randomBotName(new Set(), random);
+    const count = emojiCount(name);
+    if (count > 0) emojiNames += 1;
+    if (count >= 2) multi += 1;
+  }
+  assert.ok(emojiNames > 0, 'expected some emoji names');
+  assert.ok(emojiNames < total * 0.35, `emoji names ${emojiNames}/${total}`);
+  assert.ok(multi > 0, 'expected at least one multi-emoji name');
 });

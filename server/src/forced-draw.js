@@ -79,7 +79,9 @@ function advanceScore(cards, called, candidate) {
  * Counts other real players who would reach two completed patterns with this
  * candidate. The called set is used instead of each player's current marks:
  * a manual player can still tap a called number later, so treating an
- * unmarked number as safe would only postpone the conflict.
+ * unmarked number as safe would only postpone the conflict. Bots are excluded:
+ * they are held from claiming during a forced round and their cards are never
+ * shown to players, so their lines cannot confuse anyone.
  */
 function opponentCompletions(players, forcedPlayer, called, projected) {
   let count = 0;
@@ -119,11 +121,12 @@ function maxPatterns(cards, calledSet) {
 }
 
 /**
- * The two-pattern plan with the fewest numbers still to call, across all of
- * the forced player's cards. Recomputed every draw, so it adapts when the
- * normal draw happens to complete part of another plan.
+ * The best two-pattern plan for the forced player: first one that no real
+ * opponent can block, then the one that finishes at exactly two patterns, then
+ * the one with the fewest numbers left. Recomputed every draw, so it adapts
+ * when ordinary calls complete part of another plan.
  */
-function bestPlanMissing(cards, calledSet) {
+function bestPlanMissing(cards, calledSet, riskByNumber = new Map()) {
   let best = null;
   for (const card of cards || []) {
     for (const cells of TWO_PATTERN_PLANS) {
@@ -136,8 +139,20 @@ function bestPlanMissing(cards, calledSet) {
       // completes the second diagonal would finish with three or four.
       const finished = new Set([...calledSet, ...missing]);
       const extra = completedPatterns(card, finished).length > 2 ? 1 : 0;
-      if (!best || extra < best.extra || (extra === best.extra && missing.size < best.missing.size)) {
-        best = { extra, missing };
+      // A missing number that completes a real opponent now can never be
+      // called safely later, so prefer a plan that is still completable.
+      // `riskByNumber` comes from the same candidate scan used for the draw.
+      let unsafe = 0;
+      for (const number of missing) {
+        if ((riskByNumber.get(number) || 0) > 0) unsafe += 1;
+      }
+      if (
+        !best ||
+        unsafe < best.unsafe ||
+        (unsafe === best.unsafe &&
+          (extra < best.extra || (extra === best.extra && missing.size < best.size)))
+      ) {
+        best = { unsafe, extra, size: missing.size, missing };
       }
     }
   }
@@ -150,12 +165,31 @@ function rankNatural(a, b) {
 }
 
 /**
+ * Opponent safety is a hard filter, not a tiebreaker. A call that completes a
+ * real player's second pattern is only used when no safe number remains.
+ * Groups are in preference order, but a safe number in a later group beats a
+ * risky number in an earlier one, so pacing never costs someone a bingo.
+ */
+function pickSafest(groups) {
+  for (const group of groups) {
+    const safe = group.filter((c) => c.opponentWins === 0);
+    if (safe.length) return [...safe].sort(rankNatural)[0].number;
+  }
+  for (const group of groups) {
+    if (group.length) return [...group].sort(rankNatural)[0].number;
+  }
+  return null;
+}
+
+/**
  * Planned forced win that looks like a normal round:
  * - the numbers the forced card still needs for exactly two patterns are
  *   spread randomly across the round, with the last one reserved for the
  *   target call;
  * - every other call is an ordinary shuffled draw that never gives the forced
  *   player bingo early;
+ * - no call may complete a second pattern for a real opponent. A blocked plan
+ *   number is skipped, and the forced card advances on another safe number;
  * - once the forced player has bingo, calls avoid their card so a slow claim
  *   does not pile up extra lines.
  */
@@ -178,20 +212,51 @@ function choosePlannedNumber({ deck, calledSet, players, forcedPlayer, target, r
   });
   if (!candidates.length) return null;
 
-  const pick = (pool) => (pool.length ? [...pool].sort(rankNatural)[0].number : null);
-
   if (cardHasBingo(cards, calledSet)) {
-    return pick(candidates.filter((c) => !c.onForcedCard)) ?? pick(candidates);
+    // The forced win is already complete; the round is only waiting for the
+    // claim. Avoid both their card and every real opponent's winning call.
+    return pickSafest([
+      candidates.filter((c) => !c.onForcedCard && !c.forcedBingo),
+      candidates.filter((c) => !c.onForcedCard),
+      candidates.filter((c) => !c.forcedBingo),
+      candidates,
+    ]);
   }
 
-  const remaining = bestPlanMissing(cards, calledSet);
+  const riskByNumber = new Map(candidates.map((c) => [c.number, c.opponentWins]));
+  const remaining = bestPlanMissing(cards, calledSet, riskByNumber);
   const callsLeft = Math.max(1, target - drawNumber); // includes this call
+  // Ordinary calls: keep the forced card's plan numbers for later, never finish
+  // the forced player early, and above all never complete a real player.
   const filler = () =>
-    pick(candidates.filter((c) => !remaining.has(c.number) && !c.forcedBingo)) ??
-    pick(candidates.filter((c) => !c.forcedBingo));
+    pickSafest([
+      candidates.filter((c) => !c.forcedBingo && !remaining.has(c.number)),
+      candidates.filter((c) => !c.forcedBingo),
+      candidates.filter((c) => !remaining.has(c.number)),
+      candidates,
+    ]);
+  // When the planned finish is blocked, keep the forced card moving on safe
+  // numbers instead of waiting on the same line. A new second pattern can then
+  // provide a finishing number that does not hand an opponent a bingo.
+  const advanceSafely = () => {
+    const safeOnCard = candidates.filter(
+      (c) => c.onForcedCard && !c.forcedBingo && c.opponentWins === 0,
+    );
+    if (!safeOnCard.length) return null;
+    const scored = safeOnCard
+      .map((c) => ({ ...c, ...advanceScore(cards, calledSet, c.number) }))
+      .sort(
+        (a, b) =>
+          b.patterns - a.patterns ||
+          b.near - a.near ||
+          b.progress - a.progress ||
+          b.index - a.index,
+      );
+    return scored[0].number;
+  };
 
   if (remaining.size <= 1) {
-    if (callsLeft > 1) return filler() ?? pick(candidates);
+    if (callsLeft > 1) return filler();
     // Target call: finish with as few patterns as possible (normally exactly
     // two). If finishing now would also hand a real player bingo, wait a call.
     const finishers = candidates
@@ -201,25 +266,31 @@ function choosePlannedNumber({ deck, calledSet, players, forcedPlayer, target, r
     const clean = finishers.find((c) => c.opponentWins === 0 && c.patterns === 2);
     if (clean) return clean.number;
     // Rather than finish with three or four lines (or hand a real player
-    // bingo), wait a few calls; only give up on that well past the target.
-    const overdue = drawNumber - target >= 10;
+    // bingo), wait for a safe finish. Only take the least-bad finisher once no
+    // safe call of any kind is left.
     const safe = finishers.find((c) => c.opponentWins === 0);
-    if (overdue && safe) return safe.number;
-    return filler() ?? safe?.number ?? finishers[0]?.number ?? pick(candidates);
+    const safeCalls = candidates.filter((c) => c.opponentWins === 0);
+    if (drawNumber - target >= 10 && (safe || safeCalls.length === 0)) {
+      const finish = safe || finishers[0];
+      if (finish) return finish.number;
+    }
+    return advanceSafely() ?? filler() ?? safe?.number ?? finishers[0]?.number;
   }
 
   // Spread the remaining plan numbers (except the last) over the calls before
-  // the target, so the forced card fills at a natural pace.
+  // the target, so the forced card fills at a natural pace. A plan number is
+  // only used while it is safe; otherwise the filler protects opponents and
+  // the plan is recomputed on the next draw.
   const spread = remaining.size - 1;
   const slots = Math.max(1, callsLeft - 1);
   const needPlan = spread >= slots || random() < spread / slots;
   if (needPlan) {
-    const planPick = pick(
-      candidates.filter((c) => remaining.has(c.number) && !c.forcedBingo && c.opponentWins === 0),
+    const safePlan = candidates.filter(
+      (c) => remaining.has(c.number) && !c.forcedBingo && c.opponentWins === 0,
     );
-    if (planPick != null) return planPick;
+    if (safePlan.length) return [...safePlan].sort(rankNatural)[0].number;
   }
-  return filler() ?? pick(candidates);
+  return filler();
 }
 
 /**
