@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cardHasBingo } from '../src/bingo.js';
-import { chooseForcedNumber } from '../src/forced-draw.js';
+import { chooseForcedNumber, createForcedPlan } from '../src/forced-draw.js';
 
 // Bingo cards are stored as card[column][row], so transpose readable rows.
 function cardFromRows(rows) {
@@ -299,14 +299,21 @@ test('a forced win never gives a real opponent a winning pattern', async () => {
     const called = new Set();
     const target = 30 + (round % 7);
     let wonAt = 0;
+    // The engine commits one finish plan per round and checks every draw
+    // against it; mirror that here instead of rebuilding the plan each call.
+    let plan = null;
 
     while (deck.length) {
+      if (!plan) {
+        plan = createForcedPlan({ called, players, forcedPlayer: forced, random });
+      }
       let number = chooseForcedNumber({
         deck,
         called,
         players,
         forcedPlayer: forced,
         targetCalled: target,
+        plan,
         random,
       });
       if (number == null) number = deck[deck.length - 1];
@@ -326,6 +333,63 @@ test('a forced win never gives a real opponent a winning pattern', async () => {
     }
 
     assert.ok(wonAt >= target, `round ${round} won at ${wonAt}, before target ${target}`);
+    assert.ok(wonAt <= target + 10, `round ${round} dragged to ${wonAt} calls (target ${target})`);
+    assert.equal(completedPatterns(forced.cards[0], called).length, 2);
+  }
+});
+
+test('a forced win never completes a second pattern for multi-card opponents', async () => {
+  const { buildCardPool, completedPatterns } = await import('../src/bingo.js');
+  const rounds = 8;
+  const opponents = 12;
+  const cardsEach = 3;
+  for (let round = 0; round < rounds; round += 1) {
+    const random = seededRandom(12000 + round);
+    const pool = buildCardPool(12000 + round);
+    let cursor = 0;
+    const forced = { id: 1, isBot: false, cards: [pool[cursor++]] };
+    const others = Array.from({ length: opponents }, (_, index) => ({
+      id: index + 2,
+      isBot: false,
+      cards: Array.from({ length: cardsEach }, () => pool[cursor++]),
+    }));
+    const players = [forced, ...others];
+    const deck = seededDeck(random);
+    const called = new Set();
+    const target = 30 + (round % 5);
+    const plan = createForcedPlan({ called, players, forcedPlayer: forced, random });
+    assert.ok(plan, `round ${round} should have a safe finish plan`);
+    let wonAt = 0;
+
+    while (deck.length) {
+      let number = chooseForcedNumber({
+        deck,
+        called,
+        players,
+        forcedPlayer: forced,
+        targetCalled: target,
+        plan,
+        random,
+      });
+      if (number == null) number = deck[deck.length - 1];
+      deck.splice(deck.indexOf(number), 1);
+      called.add(number);
+
+      const opponentWon = others.some((opponent) => cardHasBingo(opponent.cards, called));
+      assert.equal(
+        opponentWon,
+        false,
+        `round ${round}, call ${called.size}: a multi-card opponent completed a winning pattern`,
+      );
+      if (cardHasBingo(forced.cards, called)) {
+        wonAt = called.size;
+        break;
+      }
+    }
+
+    // Finishing a call or two early is fine when no safe filler is left; the
+    // finish must never be dragged deep into the round.
+    assert.ok(wonAt >= target - 2, `round ${round} won at ${wonAt}, before target ${target}`);
     assert.ok(wonAt <= target + 10, `round ${round} dragged to ${wonAt} calls (target ${target})`);
     assert.equal(completedPatterns(forced.cards[0], called).length, 2);
   }

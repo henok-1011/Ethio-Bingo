@@ -1,6 +1,6 @@
 import { prisma } from './db.js';
 import { getSettings, setSetting } from './settings.js';
-import { buildCardPool, cardHasBingo, cardsHaveBingo, generateCard, shuffleDeck, winningCardFor } from './bingo.js';
+import { buildCardPool, cardHasBingo, cardsHaveBingo, completedPatterns, generateCard, shuffleDeck, winningCardFor } from './bingo.js';
 import { emptyMarks, markCard, markCalledNumbers, unmarkCard } from './marking.js';
 import { broadcast, broadcastState, emitToUser } from './realtime.js';
 import { AppError } from './util.js';
@@ -17,7 +17,7 @@ import {
   totalRealStakes,
 } from './payouts.js';
 import { botJoinDelays, botSeatTarget, isBotAuto, randomBotName } from './bots.js';
-import { chooseForcedNumber } from './forced-draw.js';
+import { chooseForcedNumber, createForcedPlan } from './forced-draw.js';
 import { splitBonusRefund, splitBonusStake } from './registration-bonus.js';
 
 // Cards are numbered 1..432. Every number is a distinct card and a number
@@ -215,6 +215,13 @@ function prizePoolFor(round) {
 
 function playerHasBingo(player) {
   return cardsHaveBingo(player.cards, ensureMarks(player));
+}
+
+/** True once any single line (row, diagonal or the four corners) is complete. */
+function playerHasAnyPattern(player, called) {
+  return (player.cards || []).some(
+    (card) => completedPatterns(card, called).length > 0,
+  );
 }
 
 function forcedPlayerFor(round) {
@@ -443,6 +450,7 @@ async function createRound() {
       payouts: {},
       forcedWinner: forced,
       forcedWinAt: forced ? plannedForcedWin() : 0,
+      forcedPlan: null,
       humanBingoAt: 0,
     };
 
@@ -496,19 +504,21 @@ export async function applyWinnerToCurrentRound(override) {
   for (const player of round.players) player.forced = false;
   round.forcedWinner = null;
   round.forcedWinAt = 0;
+  round.forcedPlan = null;
   round.forcedBingoAt = 0;
   round.humanBingoAt = 0;
 
   // A mid-round override can only guarantee its winner if nobody else already
-  // has a visible bingo. Returning null queues the override for the next round
-  // instead of letting the selected player steal an already-completed card.
+  // shows a completed pattern. Returning null queues the override for the next
+  // round instead of starting a draw that cannot erase a line players already
+  // see on their cards.
   if (
     round.status === 'CALLING' &&
     round.players.some(
       (player) =>
         !player.isBot &&
         (override.type !== 'user' || player.userId !== override.userId) &&
-        cardHasBingo(player.cards, round.called),
+        playerHasAnyPattern(player, round.called),
     )
   ) {
     return null;
@@ -534,7 +544,23 @@ export async function applyWinnerToCurrentRound(override) {
   }
 
   round.forcedWinAt = plannedForcedWin(round.called?.size || 0);
+  round.forcedPlan = null;
   round.humanBingoAt = 0;
+  // A running round needs a finish that is already safe for every real
+  // opponent. When that is impossible, keep the override queued instead of
+  // risking somebody else's bingo.
+  if (round.status === 'CALLING') {
+    const forcedPlayer = forcedPlayerFor(round);
+    round.forcedPlan = forcedPlayer
+      ? createForcedPlan({ called: round.called, players: round.players, forcedPlayer })
+      : null;
+    if (!round.forcedPlan) {
+      for (const player of round.players) player.forced = false;
+      round.forcedWinner = null;
+      round.forcedWinAt = 0;
+      return null;
+    }
+  }
   await setSetting('nextWinner', 'none');
   await prisma.game
     .update({
@@ -556,6 +582,7 @@ export async function clearWinnerOverride() {
   if (!round || round.status === 'ENDED') return;
   round.forcedWinner = null;
   round.forcedWinAt = 0;
+  round.forcedPlan = null;
   round.forcedBingoAt = 0;
   round.humanBingoAt = 0;
   for (const player of round.players) player.forced = false;
@@ -608,14 +635,23 @@ async function callNextNumber() {
   if (!round || round.status !== 'CALLING') return;
 
   // A forced winner gets a planned two-pattern win on a normal-looking draw.
-  // Real players' cards are protected so nobody else completes a winning
-  // pattern; bots are not blockers because scheduleBotClaims holds them back.
+  // The plan is committed once per round and every call is checked against it,
+  // so no real opponent can complete two patterns before the forced finish.
+  const forcedPlayer = forcedPlayerFor(round);
+  if (forcedPlayer && round.forcedWinAt && !round.forcedPlan) {
+    round.forcedPlan = createForcedPlan({
+      called: round.called,
+      players: round.players,
+      forcedPlayer,
+    });
+  }
   let number = chooseForcedNumber({
     deck: round.deck,
     called: round.called,
     players: round.players,
-    forcedPlayer: forcedPlayerFor(round),
+    forcedPlayer,
     targetCalled: round.forcedWinAt,
+    plan: round.forcedPlan,
   });
   if (number != null) {
     const index = round.deck.indexOf(number);
@@ -661,6 +697,7 @@ function scheduleBotClaims() {
     // The forced player never joined: let the round play out normally.
     round.forcedWinner = null;
     round.forcedWinAt = 0;
+    round.forcedPlan = null;
   }
   const forcedBot = round.forcedWinner?.type === 'bot' ? forcedPlayerFor(round) : null;
 
