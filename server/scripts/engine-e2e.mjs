@@ -1,13 +1,34 @@
 // End-to-end check of the real engine: every round must end with one winner
-// whose shown card has exactly 2 completed patterns, forced rounds must be won
-// by the forced player, and no other real player may ever hold a winning
-// pattern (two completed patterns) at any call of a forced round.
+// whose shown card highlights exactly 2 lines, forced rounds must be won by the
+// forced player in at most 14 calls, and no other real player may complete even
+// one line at any call of a forced round.
 // Run: DATABASE_URL=file:./dev.db node scripts/engine-e2e.mjs (local SQLite only)
 import { prisma } from '../src/db.js';
 import { loadSettings, setSetting } from '../src/settings.js';
 import { setIO } from '../src/realtime.js';
 import { startEngine, stopEngine, joinRound } from '../src/engine.js';
 import { cardHasBingo, completedPatterns } from '../src/bingo.js';
+
+// Exact highlighted lines: rows, both diagonals, the four corners. Columns are
+// never winning patterns in this game.
+const LINE_CELLS = [
+  ...Array.from({ length: 5 }, (_, row) =>
+    Array.from({ length: 5 }, (_, col) => [col, row]),
+  ),
+  Array.from({ length: 5 }, (_, i) => [i, i]),
+  Array.from({ length: 5 }, (_, i) => [i, 4 - i]),
+  [[0, 0], [4, 0], [0, 4], [4, 4]],
+];
+
+function exactLineCount(card, called) {
+  let count = 0;
+  for (const cells of LINE_CELLS) {
+    if (cells.every(([col, row]) => card?.[col]?.[row] === 0 || called.has(card?.[col]?.[row]))) {
+      count += 1;
+    }
+  }
+  return count;
+}
 
 const plan = [
   { type: 'bot' }, { type: 'user' }, { type: 'none' }, { type: 'bot' }, { type: 'user', manual: true }, { type: 'none' },
@@ -74,6 +95,9 @@ async function verifyRound(payload, forced) {
     const marked = new Set(shown.marked || []);
     const patterns = completedPatterns(shown.card, marked);
     if (patterns.length !== 2) problems.push(`shown card has ${patterns.length} patterns: [${patterns}]`);
+    if (exactLineCount(shown.card, marked) !== 2) {
+      problems.push(`shown card highlights ${exactLineCount(shown.card, marked)} lines`);
+    }
     const cardNumbers = new Set(shown.card.flat().filter(Boolean));
     if ([...marked].some((n) => !cardNumbers.has(n))) problems.push('shown marks contain numbers that are not on the card');
     if ([...marked].some((n) => !calledSet.has(n))) problems.push('shown marks contain numbers that were never called');
@@ -90,11 +114,18 @@ async function verifyRound(payload, forced) {
     for (const player of others) {
       if (player.hasBingo) problems.push(`real player ${player.id} saved with hasBingo`);
       const cards = parseCards(player);
-      for (let i = 0; i < calledSeq.length; i += 1) {
+      let showedLine = false;
+      for (let i = 0; i < calledSeq.length && !showedLine; i += 1) {
         const prefix = new Set(calledSeq.slice(0, i + 1));
-        if (cardHasBingo(cards, prefix)) {
-          problems.push(`real player ${player.id} had a winning pattern at call ${i + 1}`);
-          break;
+        for (const card of cards) {
+          const lines = exactLineCount(card, prefix);
+          if (lines > 0) {
+            problems.push(
+              `real player ${player.id} showed ${lines} completed line(s) at call ${i + 1}`,
+            );
+            showedLine = true;
+            break;
+          }
         }
       }
     }
@@ -107,6 +138,12 @@ async function verifyRound(payload, forced) {
     const cards = parseCards(winnerRow);
     for (let i = 0; i < calledSeq.length; i += 1) {
       if (cardHasBingo(cards, new Set(calledSeq.slice(0, i + 1)))) { bingoCall = i + 1; break; }
+    }
+  }
+  if (forced) {
+    if (calledSeq.length > 14) problems.push(`forced round dragged to ${calledSeq.length} calls`);
+    if (bingoCall !== calledSeq.length) {
+      problems.push(`kept calling after the forced bingo (bingo at ${bingoCall}, ${calledSeq.length} calls)`);
     }
   }
   return { problems, calls: calledSeq.length, bingoCall, others: others.length };

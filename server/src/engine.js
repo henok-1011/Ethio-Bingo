@@ -235,15 +235,6 @@ function forcedPlayerFor(round) {
   );
 }
 
-/**
- * A forced win should still look like a round of bingo. Plan it for a normal
- * number of calls instead of steering every early draw toward the same card.
- */
-function plannedForcedWin(calledCount = 0) {
-  const base = 28 + Math.floor(Math.random() * 9);
-  return Math.min(70, Math.max(base, Number(calledCount || 0) + 12));
-}
-
 export function getPublicState() {
   const round = state.current;
   if (!round) {
@@ -449,7 +440,7 @@ async function createRound() {
       winnerIds: [],
       payouts: {},
       forcedWinner: forced,
-      forcedWinAt: forced ? plannedForcedWin() : 0,
+      forcedWinAt: 0,
       forcedPlan: null,
       humanBingoAt: 0,
     };
@@ -543,7 +534,7 @@ export async function applyWinnerToCurrentRound(override) {
     return null;
   }
 
-  round.forcedWinAt = plannedForcedWin(round.called?.size || 0);
+  round.forcedWinAt = 0;
   round.forcedPlan = null;
   round.humanBingoAt = 0;
   // A running round needs a finish that is already safe for every real
@@ -552,7 +543,12 @@ export async function applyWinnerToCurrentRound(override) {
   if (round.status === 'CALLING') {
     const forcedPlayer = forcedPlayerFor(round);
     round.forcedPlan = forcedPlayer
-      ? createForcedPlan({ called: round.called, players: round.players, forcedPlayer })
+      ? createForcedPlan({
+          called: round.called,
+          players: round.players,
+          forcedPlayer,
+          deck: round.deck,
+        })
       : null;
     if (!round.forcedPlan) {
       for (const player of round.players) player.forced = false;
@@ -560,6 +556,7 @@ export async function applyWinnerToCurrentRound(override) {
       round.forcedWinAt = 0;
       return null;
     }
+    round.forcedWinAt = round.called.size + round.forcedPlan.sequence.length;
   }
   await setSetting('nextWinner', 'none');
   await prisma.game
@@ -634,23 +631,40 @@ async function callNextNumber() {
   const round = state.current;
   if (!round || round.status !== 'CALLING') return;
 
-  // A forced winner gets a planned two-pattern win on a normal-looking draw.
-  // The plan is committed once per round and every call is checked against it,
-  // so no real opponent can complete two patterns before the forced finish.
+  const interval = Math.max(1000, Number(getSettings().callIntervalMs));
   const forcedPlayer = forcedPlayerFor(round);
-  if (forcedPlayer && round.forcedWinAt && !round.forcedPlan) {
+
+  // Once the forced card holds its two patterns, stop drawing: the round is
+  // only waiting for the claim (or its grace). Extra calls during that wait
+  // used to be able to hand a real opponent a second completed line.
+  if (forcedPlayer && cardHasBingo(forcedPlayer.cards, round.called)) {
+    round.nextCallAt = Date.now() + interval;
+    return;
+  }
+
+  // A forced winner gets one precomputed sequence for the whole round. It is
+  // validated call by call against every real opponent, so no filler can
+  // combine with a later one to complete somebody else's winning pattern.
+  if (forcedPlayer && round.forcedWinner && !round.forcedPlan) {
     round.forcedPlan = createForcedPlan({
       called: round.called,
       players: round.players,
       forcedPlayer,
+      deck: round.deck,
     });
+    if (round.forcedPlan) {
+      round.forcedWinAt = round.called.size + round.forcedPlan.sequence.length;
+    } else {
+      // No safe sequence yet: retry next interval instead of drawing blind.
+      round.nextCallAt = Date.now() + interval;
+      return;
+    }
   }
+
   let number = chooseForcedNumber({
     deck: round.deck,
     called: round.called,
-    players: round.players,
     forcedPlayer,
-    targetCalled: round.forcedWinAt,
     plan: round.forcedPlan,
   });
   if (number != null) {
@@ -658,12 +672,10 @@ async function callNextNumber() {
     if (index >= 0) round.deck.splice(index, 1);
     else number = null;
   }
-  if (number == null && forcedPlayer && round.forcedWinAt && cardHasBingo(forcedPlayer.cards, round.called)) {
-    // The forced winner already has their bingo and is only waiting to claim,
-    // and no remaining number is safe for every real opponent. Drawing blind
-    // here used to complete an opponent's second pattern and let them take the
-    // round. Hold the draw until the claim (or its grace) settles the round.
-    round.nextCallAt = Date.now() + Math.max(1000, Number(getSettings().callIntervalMs));
+  if (number == null && forcedPlayer && round.forcedWinner) {
+    // The planned sequence is finished or no longer playable. Hold the draw so
+    // an unplanned number can never complete an opponent's winning pattern.
+    round.nextCallAt = Date.now() + interval;
     return;
   }
   if (number == null) number = round.deck.pop();
