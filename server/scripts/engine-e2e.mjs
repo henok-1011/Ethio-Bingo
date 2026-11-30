@@ -1,28 +1,116 @@
-// End-to-end check of the real engine: every round must end with a winner
-// whose shown card has exactly 2 completed patterns, and forced rounds must be
-// won by the forced player. Run: DATABASE_URL=file:... node scripts/engine-e2e.mjs (local SQLite only)
+// End-to-end check of the real engine: every round must end with one winner
+// whose shown card has exactly 2 completed patterns, forced rounds must be won
+// by the forced player, and no other real player may ever hold a winning
+// pattern (two completed patterns) at any call of a forced round.
+// Run: DATABASE_URL=file:./dev.db node scripts/engine-e2e.mjs (local SQLite only)
 import { prisma } from '../src/db.js';
 import { loadSettings, setSetting } from '../src/settings.js';
 import { setIO } from '../src/realtime.js';
 import { startEngine, stopEngine, joinRound } from '../src/engine.js';
-import { completedPatterns } from '../src/bingo.js';
+import { cardHasBingo, completedPatterns } from '../src/bingo.js';
 
 const plan = [
   { type: 'bot' }, { type: 'user' }, { type: 'none' }, { type: 'bot' }, { type: 'user', manual: true }, { type: 'none' },
 ];
 await loadSettings();
-for (const [k, v] of Object.entries({ botAuto: '0', botCount: '25', waitSeconds: '5', callIntervalMs: '1000', roundEndDelayMs: '2000' })) await setSetting(k, v);
-const user = await prisma.user.create({ data: { telegramId: `e2e-${Date.now()}`, firstName: 'Tester', balance: 10_000_000 } });
-const other = await prisma.user.create({ data: { telegramId: `e2e2-${Date.now()}`, firstName: 'Other', balance: 10_000_000, autoMark: false } });
+const REAL_PLAYERS = 30;
+const BOTS = 50;
+for (const [k, v] of Object.entries({ botAuto: '0', botCount: String(BOTS), waitSeconds: '8', callIntervalMs: '1000', roundEndDelayMs: '2000' })) await setSetting(k, v);
+
+const stamp = Date.now();
+const users = [];
+for (let i = 0; i < REAL_PLAYERS; i += 1) {
+  users.push(await prisma.user.create({
+    data: { telegramId: `e2e-${stamp}-${i}`, firstName: i === 0 ? 'Tester' : `Other${i}`, balance: 10_000_000 },
+  }));
+}
+const forcedUser = users[0];
 
 let index = 0;
 const applyPlan = async () => {
   const p = plan[index];
-  await setSetting('nextWinner', p && p.type !== 'none' ? JSON.stringify(p.type === 'user' ? { type: 'user', userId: user.id } : { type: 'bot' }) : 'none');
-  if (p?.manual) await prisma.user.update({ where: { id: user.id }, data: { autoMark: false } });
-  else await prisma.user.update({ where: { id: user.id }, data: { autoMark: true } });
+  await setSetting('nextWinner', p && p.type !== 'none' ? JSON.stringify(p.type === 'user' ? { type: 'user', userId: forcedUser.id } : { type: 'bot' }) : 'none');
+  for (const user of users) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { autoMark: !(p?.manual && user.id === forcedUser.id) },
+    });
+  }
 };
 await applyPlan();
+
+function parseCards(player) {
+  try {
+    return JSON.parse(player.cards);
+  } catch {
+    return [];
+  }
+}
+
+// Everything the result screen can show, plus what each real opponent held at
+// every call of the round.
+async function verifyRound(payload, forced) {
+  const problems = [];
+  const game = await prisma.game.findUnique({
+    where: { id: payload.roundId },
+    include: {
+      calledNumbers: { orderBy: { id: 'asc' } },
+      players: true,
+    },
+  });
+  if (!game) return ['no game row for round'];
+
+  const calledSeq = game.calledNumbers.map((c) => c.number);
+  const calledSet = new Set(calledSeq);
+  const winnerIds = new Set(payload.winnerIds || []);
+  const winners = payload.winners || [];
+  if (winners.length !== 1) problems.push(`expected 1 winner, got ${winners.length}`);
+
+  const winnerRow = game.players.find((p) => winnerIds.has(p.id));
+  const shown = winners[0];
+  if (!shown?.card) {
+    problems.push('winner payload has no card');
+  } else {
+    const marked = new Set(shown.marked || []);
+    const patterns = completedPatterns(shown.card, marked);
+    if (patterns.length !== 2) problems.push(`shown card has ${patterns.length} patterns: [${patterns}]`);
+    const cardNumbers = new Set(shown.card.flat().filter(Boolean));
+    if ([...marked].some((n) => !cardNumbers.has(n))) problems.push('shown marks contain numbers that are not on the card');
+    if ([...marked].some((n) => !calledSet.has(n))) problems.push('shown marks contain numbers that were never called');
+    if (winnerRow) {
+      const ownCard = parseCards(winnerRow).some((card) => JSON.stringify(card) === JSON.stringify(shown.card));
+      if (!ownCard) problems.push('shown card does not belong to the winner');
+    }
+  }
+
+  // Only a forced round must keep every other real player below two patterns;
+  // in an unforced round several real players can legitimately reach bingo.
+  const others = game.players.filter((p) => !p.isBot && !winnerIds.has(p.id));
+  if (forced) {
+    for (const player of others) {
+      if (player.hasBingo) problems.push(`real player ${player.id} saved with hasBingo`);
+      const cards = parseCards(player);
+      for (let i = 0; i < calledSeq.length; i += 1) {
+        const prefix = new Set(calledSeq.slice(0, i + 1));
+        if (cardHasBingo(cards, prefix)) {
+          problems.push(`real player ${player.id} had a winning pattern at call ${i + 1}`);
+          break;
+        }
+      }
+    }
+  }
+
+  // How many calls landed after the winner's card first reached bingo? Those
+  // are the claim-window calls that used to add a third pattern.
+  let bingoCall = 0;
+  if (winnerRow) {
+    const cards = parseCards(winnerRow);
+    for (let i = 0; i < calledSeq.length; i += 1) {
+      if (cardHasBingo(cards, new Set(calledSeq.slice(0, i + 1)))) { bingoCall = i + 1; break; }
+    }
+  }
+  return { problems, calls: calledSeq.length, bingoCall, others: others.length };
+}
 
 const joined = new Set();
 let failures = 0;
@@ -32,19 +120,22 @@ const done = new Promise((resolve) => {
     emit: async (event, payload) => {
       if (event === 'state' && payload.status === 'WAITING' && payload.id && !joined.has(payload.id)) {
         joined.add(payload.id);
-        // The test user and a manual-marking real player join every round.
-        joinRound(user, [1 + (payload.id % 400)]).catch((e) => console.log('join err', e.message));
-        joinRound(other, [2 + (payload.id % 400)]).catch((e) => console.log('join err', e.message));
+        // Three real players join every round, so the forced rounds always have
+        // other real cards that must stay below two patterns.
+        for (const [offset, user] of users.entries()) {
+          joinRound(user, [1 + ((payload.id + offset) % 400)]).catch((e) => console.log('join err', e.message));
+        }
       }
       if (event !== 'game:ended') return;
       const p = plan[index];
-      const w = payload.winners[0];
-      const patterns = w?.card ? completedPatterns(w.card, new Set(w.marked)) : [];
-      const forcedOk = p.type === 'none' || (p.type === 'user' ? w?.name === 'Tester' : w?.name && w.name !== 'Tester' && w.name !== 'Other');
-      const ok = patterns.length === 2 && forcedOk;
-      if (!ok) failures += 1;
-      const g = await prisma.game.findUnique({ where: { id: payload.roundId }, include: { calledNumbers: true } }).catch(() => null);
-      console.log(`round ${index + 1} forced=${p.type}${p.manual ? '(manual)' : ''} winner=${w?.name} calls=${g?.calledNumbers?.length} patterns=[${patterns}] ${ok ? 'OK' : 'FAIL'}`);
+      const w = (payload.winners || [])[0];
+      const verdict = await verifyRound(payload, p.type !== 'none');
+      const problems = Array.isArray(verdict) ? verdict : verdict.problems;
+      const forcedOk = p.type === 'none' || (p.type === 'user' ? w?.name === 'Tester' : !!w?.name && w.name !== 'Tester' && !w.name.startsWith('Other'));
+      if (!forcedOk) problems.push(`rounded ended for ${w?.name} instead of the forced ${p.type}`);
+      if (problems.length) failures += 1;
+      const detail = Array.isArray(verdict) ? '' : ` calls=${verdict.calls} bingoAt=${verdict.bingoCall} opponents=${verdict.others}`;
+      console.log(`round ${index + 1} forced=${p.type}${p.manual ? '(manual)' : ''} winner=${w?.name}${detail} ${problems.length ? `FAIL ${problems.join('; ')}` : 'OK'}`);
       index += 1;
       if (index >= plan.length) resolve();
       else await applyPlan();

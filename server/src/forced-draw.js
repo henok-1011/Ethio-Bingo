@@ -113,6 +113,31 @@ const TWO_PATTERN_PLANS = ROWS.flatMap((row) =>
 );
 const THREE_PATTERN_PLAN = [...MAIN_DIAGONAL, ...UPWARD_DIAGONAL];
 
+/**
+ * The lines that can ever be highlighted on a card. Pattern types are coarser
+ * than this (`horizontal` covers all five rows), so a filler that completes an
+ * unplanned row would still be "on type". The committed plan is tracked by
+ * exact line instead, which keeps the announced win to the two planned lines.
+ */
+const PLAN_LINES = [
+  ...ROWS.map((cells, row) => ({ id: `row:${row}`, cells })),
+  { id: 'main', cells: MAIN_DIAGONAL },
+  { id: 'up', cells: UPWARD_DIAGONAL },
+  { id: 'corners', cells: FOUR_CORNERS },
+];
+
+function completedLineIds(card, called) {
+  const ids = new Set();
+  for (const { id, cells } of PLAN_LINES) {
+    const complete = cells.every(([col, row]) => {
+      const number = card?.[col]?.[row];
+      return number === 0 || called.has(number);
+    });
+    if (complete) ids.add(id);
+  }
+  return ids;
+}
+
 function lineNumbers(card, cells) {
   const numbers = new Set();
   for (const [col, row] of cells) {
@@ -213,6 +238,9 @@ function choosePlannedNumber({ deck, calledSet, players, forcedPlayer, target, p
       number,
       index,
       projected,
+      // The whole plan will be called before the finish, so a candidate is
+      // judged as if it had already been called alongside it.
+      withPlan,
       onForcedCard: cards.some((card) => cardHasNumber(card, number)),
       forcedBingo: cardHasBingo(cards, projected),
       opponentWins: opponentCompletions(players, forcedPlayer, calledSet, withPlan),
@@ -220,29 +248,40 @@ function choosePlannedNumber({ deck, calledSet, players, forcedPlayer, target, p
   });
   if (!candidates.length) return null;
 
+  // Keep the forced card on the committed finish. A filler that completes one
+  // of its other lines would stack a third or fourth line on top of the planned
+  // two (and end the round before the target) and make the win look unusual.
+  const planCard = cards[plan?.cardIndex ?? 0];
+  const planLines = planCard
+    ? completedLineIds(planCard, new Set([...calledSet, ...planNumbers]))
+    : null;
+  const staysOnPlan = (candidate) => {
+    if (!planCard || !planLines) return true;
+    // Check against the call plus every planned number: a filler that looks
+    // harmless now can complete an unplanned line once the rest of the plan is
+    // called, and that would end the round early with a third highlighted line.
+    for (const id of completedLineIds(planCard, candidate.withPlan)) {
+      if (!planLines.has(id)) return false;
+    }
+    return true;
+  };
+
   if (cardHasBingo(cards, calledSet)) {
     // The forced win is already complete; the round is only waiting for the
-    // claim. Avoid both their card and every real opponent's winning call.
+    // claim. Calls keep coming during that wait (the bot claim delay and the
+    // real-player grace window), so every one of them must leave the announced
+    // card exactly as it won: off the card entirely, or on it without adding a
+    // pattern. Otherwise the result screen would show a three-line win.
     const safe = candidates.filter((c) => c.opponentWins === 0);
+    const offCard = safe.filter((c) => !c.onForcedCard);
+    if (offCard.length) return [...offCard].sort(rankNatural)[0].number;
+    const onPlan = safe.filter((c) => staysOnPlan(c));
+    if (onPlan.length) return [...onPlan].sort(rankNatural)[0].number;
     return [...safe].sort(rankNatural)[0]?.number ?? null;
   }
 
   const remaining = [...planNumbers].filter((number) => !calledSet.has(number));
   if (!remaining.length) return null;
-
-  // Keep the forced card on the committed finish. A filler that completes one
-  // of its other lines would stack a third or fourth pattern on top of the
-  // planned two and make the win look unusual.
-  const planCard = cards[plan?.cardIndex ?? 0];
-  const planPatterns = planCard
-    ? new Set(completedPatterns(planCard, new Set([...calledSet, ...planNumbers])))
-    : null;
-  const staysOnPlan = (candidate) =>
-    !planCard ||
-    !planPatterns ||
-    completedPatterns(planCard, candidate.projected).every((pattern) =>
-      planPatterns.has(pattern),
-    );
 
   const byNumber = new Map(candidates.map((c) => [c.number, c]));
   const safeFillers = candidates.filter(
@@ -319,20 +358,21 @@ export function chooseForcedNumber({
   const calledSet = called instanceof Set ? called : new Set(called || []);
   const target = Math.max(0, Math.floor(Number(targetCalled) || 0));
   if (target > 0) {
+    // A forced round never falls back to the old forced-card-only picker: that
+    // picker ignores opponents, and using it after a planned call comes back
+    // empty is how a blind draw used to hand a real opponent their bingo.
     const activePlan =
       plan || createForcedPlan({ players, forcedPlayer, called: calledSet, random });
-    if (activePlan) {
-      const number = choosePlannedNumber({
-        deck,
-        calledSet,
-        players,
-        forcedPlayer,
-        target,
-        plan: activePlan,
-        random,
-      });
-      if (number != null) return number;
-    }
+    if (!activePlan) return null;
+    return choosePlannedNumber({
+      deck,
+      calledSet,
+      players,
+      forcedPlayer,
+      target,
+      plan: activePlan,
+      random,
+    });
   }
 
   const candidates = [];

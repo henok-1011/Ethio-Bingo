@@ -243,8 +243,12 @@ test('a planned forced win lands on the target call with exactly two patterns an
     const called = new Set();
     const target = 28 + (run % 9);
     let wonAt = 0;
+    // The engine commits one finish plan per round; rebuilding it on every
+    // call lets the plan drift toward a nearly finished card and win early.
+    const plan = createForcedPlan({ called, players, forcedPlayer: forced });
+    assert.ok(plan, `run ${run} should have a safe finish plan`);
     while (deck.length && !wonAt) {
-      let number = chooseForcedNumber({ deck, called, players, forcedPlayer: forced, targetCalled: target });
+      let number = chooseForcedNumber({ deck, called, players, forcedPlayer: forced, targetCalled: target, plan });
       if (number == null) number = deck[deck.length - 1];
       deck.splice(deck.indexOf(number), 1);
       called.add(number);
@@ -392,6 +396,84 @@ test('a forced win never completes a second pattern for multi-card opponents', a
     assert.ok(wonAt >= target - 2, `round ${round} won at ${wonAt}, before target ${target}`);
     assert.ok(wonAt <= target + 10, `round ${round} dragged to ${wonAt} calls (target ${target})`);
     assert.equal(completedPatterns(forced.cards[0], called).length, 2);
+  }
+});
+
+test('extra calls while the forced win waits for its claim keep the announced card at two patterns', async () => {
+  const { buildCardPool, completedPatterns, winningCardFor } = await import('../src/bingo.js');
+  const rounds = 6;
+  for (let round = 0; round < rounds; round += 1) {
+    const random = seededRandom(33000 + round);
+    const pool = buildCardPool(33000 + round);
+    const forced = { id: 1, isBot: false, cards: [pool[0]] };
+    const others = Array.from({ length: 14 }, (_, index) => ({
+      id: index + 2,
+      isBot: false,
+      cards: [pool[index + 1]],
+    }));
+    const players = [forced, ...others];
+    const deck = seededDeck(random);
+    const called = new Set();
+    const target = 29 + (round % 6);
+    const plan = createForcedPlan({ called, players, forcedPlayer: forced, random });
+    assert.ok(plan, `round ${round} should have a safe finish plan`);
+
+    while (deck.length) {
+      let number = chooseForcedNumber({
+        deck,
+        called,
+        players,
+        forcedPlayer: forced,
+        targetCalled: target,
+        plan,
+        random,
+      });
+      if (number == null) number = deck[deck.length - 1];
+      deck.splice(deck.indexOf(number), 1);
+      called.add(number);
+      if (cardHasBingo(forced.cards, called)) break;
+    }
+    assert.equal(completedPatterns(forced.cards[0], called).length, 2);
+
+    // The engine keeps calling while a real forced winner has not pressed
+    // BINGO yet (and while a forced bot waits out its claim delay). Those extra
+    // calls must not add a third pattern or hand an opponent a winning card.
+    for (let extra = 0; extra < 10 && deck.length; extra += 1) {
+      let number = chooseForcedNumber({
+        deck,
+        called,
+        players,
+        forcedPlayer: forced,
+        targetCalled: target,
+        plan,
+        random,
+      });
+      // No safe number left while the claim is pending: the engine holds the
+      // draw instead of picking a number that could complete an opponent.
+      if (number == null) continue;
+      deck.splice(deck.indexOf(number), 1);
+      called.add(number);
+
+      assert.equal(
+        completedPatterns(forced.cards[0], called).length,
+        2,
+        `round ${round}, +${extra + 1} call: the forced card grew past two patterns`,
+      );
+      assert.equal(
+        others.some((opponent) => cardHasBingo(opponent.cards, called)),
+        false,
+        `round ${round}, +${extra + 1} call: a real opponent completed bingo during the claim window`,
+      );
+    }
+
+    // What the result screen receives: the marked card must still show exactly
+    // the two patterns it won with.
+    const marks = forced.cards.map((card) =>
+      new Set(card.flat().filter((number) => number === 0 || called.has(number))),
+    );
+    const shown = winningCardFor(forced.cards, marks);
+    assert.ok(shown, `round ${round} should still show a winning card`);
+    assert.equal(completedPatterns(forced.cards[shown.index], marks[shown.index]).length, 2);
   }
 });
 

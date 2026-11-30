@@ -658,6 +658,14 @@ async function callNextNumber() {
     if (index >= 0) round.deck.splice(index, 1);
     else number = null;
   }
+  if (number == null && forcedPlayer && round.forcedWinAt && cardHasBingo(forcedPlayer.cards, round.called)) {
+    // The forced winner already has their bingo and is only waiting to claim,
+    // and no remaining number is safe for every real opponent. Drawing blind
+    // here used to complete an opponent's second pattern and let them take the
+    // round. Hold the draw until the claim (or its grace) settles the round.
+    round.nextCallAt = Date.now() + Math.max(1000, Number(getSettings().callIntervalMs));
+    return;
+  }
   if (number == null) number = round.deck.pop();
   if (!number) {
     await finishRound(null);
