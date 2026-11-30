@@ -17,12 +17,21 @@ import {
   totalRealStakes,
 } from './payouts.js';
 import { botJoinDelays, botSeatTarget, isBotAuto, randomBotName } from './bots.js';
-import { chooseForcedNumber, createForcedPlan } from './forced-draw.js';
+import {
+  buildForcedScript,
+  buildNaturalPlan,
+  chooseForcedNumber,
+  createForcedPlan,
+} from './forced-draw.js';
 import { splitBonusRefund, splitBonusStake } from './registration-bonus.js';
 
 // Cards are numbered 1..432. Every number is a distinct card and a number
 // can only be bought once per round.
 export const MAX_CARDS = 432;
+
+// The last seconds of the card-selection window are left untouched, so the deal
+// is final before players can see their cards.
+const WAITING_LOCK_MS = 5000;
 
 const state = {
   current: null,
@@ -132,7 +141,11 @@ async function seatPlannedBot(round, plan) {
   if (!freeSlots.length) return null;
 
   const slot = freeSlots[Math.floor(Math.random() * freeSlots.length)];
-  const cards = [cardForSlot(round, slot)];
+  const cards = [
+    plan.forced && round.forcedScript
+      ? round.forcedScript.card
+      : cardForSlot(round, slot),
+  ];
   // Reserve the number before the database write. Otherwise a player could
   // buy the same card number during the await and both would hold it.
   const pending = `bot-pending:${plan.name}`;
@@ -414,6 +427,25 @@ async function createRound() {
       },
     });
     const seed = game.id * 2654435761;
+    let forcedScript = null;
+    if (forced) {
+      // A forced round is scripted while the table is still empty. Every card
+      // shares the same 50-number call set, so no opponent can ever complete a
+      // line and the winner can finish at a normal call count.
+      for (let attempt = 0; attempt < 4 && !forcedScript; attempt += 1) {
+        try {
+          forcedScript = buildForcedScript({
+            seed: (seed + attempt * 2654435761) >>> 0,
+            slots: MAX_CARDS,
+          });
+        } catch (err) {
+          console.error('[engine] forced script failed:', err.message);
+        }
+      }
+      if (!forcedScript) {
+        console.error('[engine] no natural forced script; using the fast fallback');
+      }
+    }
 
     const round = {
       id: game.id,
@@ -424,7 +456,7 @@ async function createRound() {
       botFloor: botAuto && botCount > 2 ? Math.max(1, Math.round(botCount * 0.15)) : 0,
       removedBotIds: [],
       seed,
-      cardPool: buildCardPool(seed),
+      cardPool: forcedScript ? forcedScript.pool : buildCardPool(seed),
       botPlan: [],
       players: [],
       called: new Set(),
@@ -440,6 +472,7 @@ async function createRound() {
       winnerIds: [],
       payouts: {},
       forcedWinner: forced,
+      forcedScript,
       forcedWinAt: 0,
       forcedPlan: null,
       humanBingoAt: 0,
@@ -483,6 +516,97 @@ async function createRound() {
 }
 
 /**
+ * Re-scripts a waiting round for a new winner.
+ *
+ * Players only see slot numbers during the selection window, never the cards
+ * themselves, so every seat can be dealt again from a fresh forced pool. The
+ * chosen player keeps their slot numbers and one of their cards becomes the
+ * winner card; everyone else is rebuilt from the same line-free pool.
+ *
+ * Returns false when the script cannot be built or a bot seat is unavailable;
+ * the caller then falls back to attaching the winner to the existing deal.
+ */
+async function rescriptWaitingRound(round, override) {
+  let script = null;
+  for (let attempt = 0; attempt < 4 && !script; attempt += 1) {
+    try {
+      script = buildForcedScript({
+        seed: (round.seed + attempt * 2654435761) >>> 0,
+        slots: MAX_CARDS,
+      });
+    } catch (err) {
+      console.error('[engine] waiting-window script failed:', err.message);
+    }
+  }
+  if (!script) return false;
+
+  let forcedPlayer = null;
+  if (override.type === 'user') {
+    round.forcedWinner = { ...override };
+    forcedPlayer = round.players.find((p) => p.userId === override.userId) || null;
+  } else if (override.type === 'bot') {
+    let bot =
+      round.players.find((p) => p.isBot && !p.forced) ||
+      round.players.find((p) => p.isBot);
+    if (!bot) {
+      const plan = round.botPlan?.find((entry) => !entry.seated);
+      if (!plan) return false;
+      // The bot is seated after this point, so the winner card must be ready.
+      plan.forced = true;
+      round.forcedScript = script;
+      try {
+        bot = await seatPlannedBot(round, plan);
+      } catch (err) {
+        console.error('[engine] forced bot seat failed:', err.message);
+        plan.forced = false;
+        round.forcedScript = null;
+        return false;
+      }
+      if (!bot) {
+        plan.forced = false;
+        round.forcedScript = null;
+        return false;
+      }
+    }
+    bot.forced = true;
+    forcedPlayer = bot;
+    round.forcedWinner = { type: 'bot', name: bot.name };
+  } else {
+    return false;
+  }
+
+  round.forcedScript = script;
+  round.cardPool = script.pool;
+
+  // Every seat keeps its chosen slot numbers but is dealt again from the new
+  // pool. The winner's first card becomes the scripted card.
+  const writes = [];
+  for (const player of round.players) {
+    const slots = player.slots || [];
+    if (!slots.length) continue;
+    const cards = slots.map((slot, index) =>
+      player === forcedPlayer && index === 0 ? script.card : cardForSlot(round, slot),
+    );
+    player.cards = cards;
+    player.marks = emptyMarks(cards);
+    if (player.id) {
+      writes.push(
+        prisma.gamePlayer
+          .update({ where: { id: player.id }, data: { cards: JSON.stringify(cards) } })
+          .catch(() => {}),
+      );
+    }
+  }
+  await Promise.all(writes);
+
+  round.forcedPlan = null;
+  round.forcedWinAt = 0;
+  round.forcedBingoAt = 0;
+  round.humanBingoAt = 0;
+  return true;
+}
+
+/**
  * Applies a winner override to the round that is currently accepting it.
  * A waiting round accepts any player (they can still buy a card); a calling
  * round only accepts a player who already holds a card. A bot override uses
@@ -491,6 +615,32 @@ async function createRound() {
 export async function applyWinnerToCurrentRound(override) {
   const round = state.current;
   if (!round || round.status === 'ENDED') return null;
+  // A waiting round was already scripted for one winner. Handing the prepared
+  // card to a different player would change visible cards, so queue the new
+  // override for the next round instead.
+  if (round.status === 'WAITING' && round.forcedScript) return null;
+
+  // During card selection the cards are hidden, so the table can be re-scripted
+  // for a natural-length forced round. The final seconds stay a pure allocation
+  // window: no changes are accepted once only WAITING_LOCK_MS remains.
+  if (round.status === 'WAITING') {
+    if (round.waitEndsAt - Date.now() <= WAITING_LOCK_MS) return null;
+    if (await rescriptWaitingRound(round, override)) {
+      await setSetting('nextWinner', 'none');
+      await prisma.game
+        .update({
+          where: { id: round.id },
+          data: {
+            forcedWinnerType: round.forcedWinner.type,
+            forcedWinnerId:
+              round.forcedWinner.type === 'user' ? round.forcedWinner.userId : null,
+          },
+        })
+        .catch(() => {});
+      broadcastAll();
+      return 'waiting';
+    }
+  }
 
   for (const player of round.players) player.forced = false;
   round.forcedWinner = null;
@@ -589,6 +739,42 @@ export async function clearWinnerOverride() {
   broadcastAll();
 }
 
+/**
+ * Re-deals every seat from the round's forced pool once the table is locked.
+ *
+ * A waiting-window re-script can overlap a card purchase that already read the
+ * old pool, so this repairs any stale card before the first call. The forced
+ * player's first card is always the scripted winner card.
+ */
+async function redealFromScript(round) {
+  const script = round.forcedScript;
+  const forcedWinner = round.forcedWinner;
+  const forcedPlayer = round.players.find((player) =>
+    forcedWinner.type === 'user'
+      ? player.userId === forcedWinner.userId
+      : player.isBot && player.forced,
+  );
+  const writes = [];
+  for (const player of round.players) {
+    const slots = player.slots || [];
+    if (!slots.length) continue;
+    const cards = slots.map((slot, index) =>
+      player === forcedPlayer && index === 0 ? script.card : cardForSlot(round, slot),
+    );
+    if (JSON.stringify(cards) === JSON.stringify(player.cards || [])) continue;
+    player.cards = cards;
+    player.marks = emptyMarks(cards);
+    if (player.id) {
+      writes.push(
+        prisma.gamePlayer
+          .update({ where: { id: player.id }, data: { cards: JSON.stringify(cards) } })
+          .catch(() => {}),
+      );
+    }
+  }
+  await Promise.all(writes);
+}
+
 async function startCalling() {
   const round = state.current;
   if (!round || round.status !== 'WAITING') return;
@@ -606,6 +792,42 @@ async function startCalling() {
   await pruneBotsForRealCards(round).catch((err) =>
     console.error('[engine] bot cleanup failed:', err.message),
   );
+
+  // Repair any card dealt from the old pool while a waiting-window re-script
+  // was running, then build the long forced sequence. If the chosen player
+  // never joined, drop the override and let the ordinary deck decide.
+  if (round.forcedScript && round.forcedWinner) await redealFromScript(round);
+  const forcedPlayer = forcedPlayerFor(round);
+  if (round.forcedScript && round.forcedWinner) {
+    if (!forcedPlayer) {
+      round.forcedWinner = null;
+      round.forcedWinAt = 0;
+      round.forcedPlan = null;
+    } else {
+      const cardCount = round.players.reduce(
+        (sum, player) => sum + (player.cards?.length || 0),
+        0,
+      );
+      round.forcedPlan = buildNaturalPlan({
+        script: round.forcedScript,
+        players: round.players,
+        forcedPlayer,
+        cardCount,
+      });
+      if (round.forcedPlan) {
+        round.forcedWinAt =
+          round.called.size + round.forcedPlan.sequence.length;
+      } else {
+        console.error(
+          '[engine] natural forced plan unavailable; playing the round normally',
+        );
+        round.forcedWinner = null;
+        round.forcedWinAt = 0;
+        for (const player of round.players) player.forced = false;
+      }
+    }
+  }
+
   await Promise.all(
     round.players
       .filter((p) => !p.isBot && p.userId && p.paidStake > 0)
@@ -646,6 +868,12 @@ async function callNextNumber() {
   // validated call by call against every real opponent, so no filler can
   // combine with a later one to complete somebody else's winning pattern.
   if (forcedPlayer && round.forcedWinner && !round.forcedPlan) {
+    if (round.forcedScript) {
+      // The long plan is built when the table locks. Never replace it with the
+      // fast finish, which ends an override within ten calls.
+      round.nextCallAt = Date.now() + interval;
+      return;
+    }
     round.forcedPlan = createForcedPlan({
       called: round.called,
       players: round.players,
@@ -1031,8 +1259,23 @@ export async function joinRound(user, selection = []) {
       throw new AppError('የመምረጫ ጊዜው አልቋል። ቀጣዩን ዙር ይጠብቁ።');
     }
 
-    const generated = slots.map((slot) => cardForSlot(round, slot));
     let player = round.players.find((p) => p.userId === user.id);
+    const script = round.forcedScript;
+    const forcedUserId =
+      round.forcedWinner?.type === 'user' ? round.forcedWinner.userId : null;
+    const alreadyHasScriptCard = Boolean(
+      script && player?.cards?.some((card) => card === script.card),
+    );
+    let assignScriptCard = Boolean(
+      script && forcedUserId === user.id && !alreadyHasScriptCard,
+    );
+    const generated = slots.map((slot) => {
+      if (assignScriptCard) {
+        assignScriptCard = false;
+        return script.card;
+      }
+      return cardForSlot(round, slot);
+    });
     const previousCardCount = player ? (player.cards?.length || 0) : 0;
 
     if (player) {
@@ -1189,6 +1432,19 @@ export async function deselectCard(user, cardNumber) {
     const nextCards = (player.cards || []).filter((_card, index) => index !== cardIndex);
     const nextSlots = (player.slots || []).filter((_slot, index) => index !== cardIndex);
     const nextMarks = ensureMarks(player).filter((_mark, index) => index !== cardIndex);
+    // A forced winner keeps the scripted card while they still hold a card.
+    const script = round.forcedScript;
+    if (
+      script &&
+      round.forcedWinner?.type === 'user' &&
+      round.forcedWinner.userId === user.id &&
+      nextCards.length &&
+      !nextCards.includes(script.card) &&
+      player.cards?.[cardIndex] === script.card
+    ) {
+      nextCards[0] = script.card;
+      nextMarks[0] = new Set();
+    }
     const refund = Math.min(round.stake, Math.max(0, player.paidStake || 0));
     const refundSplit = splitBonusRefund(refund, player.bonusStake || 0);
     const nextPaid = Math.max(0, (player.paidStake || 0) - refund);

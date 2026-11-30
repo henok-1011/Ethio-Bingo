@@ -3,7 +3,7 @@
  * A card is stored as 5 columns (B, I, N, G, O) of 5 numbers each, so
  * card[col][row]. Numbers are unique per column and drawn from its range.
  */
-const COLUMN_RANGES = [
+export const COLUMN_RANGES = [
   [1, 15],
   [16, 30],
   [31, 45],

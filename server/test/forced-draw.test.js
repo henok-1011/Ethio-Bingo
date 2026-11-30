@@ -89,7 +89,7 @@ function replay(plan, forced, others) {
   return called;
 }
 
-test('builds the fast 13-call sequence: 5 winner numbers, 3 randoms, 3 winner numbers, 1 random, final', () => {
+test('builds the fastest finish: only the winner\'s numbers, ten calls or fewer', () => {
   const { forced, players } = makeTable(41001, 0);
   const plan = createForcedPlan({
     players,
@@ -100,30 +100,19 @@ test('builds the fast 13-call sequence: 5 winner numbers, 3 randoms, 3 winner nu
   });
 
   assert.ok(plan);
-  assert.equal(plan.sequence.length, 13);
-  assert.equal(plan.numbers.length, 9);
-  assert.equal(new Set(plan.sequence).size, 13);
+  assert.ok(plan.sequence.length > 0 && plan.sequence.length <= 10);
+  assert.equal(new Set(plan.sequence).size, plan.sequence.length);
 
   const card = forced.cards[0];
   const printed = new Set(card.flat().filter(Boolean));
   const sequence = plan.sequence;
 
-  // First five calls are all on the winner's card.
-  for (const number of sequence.slice(0, 5)) {
-    assert.ok(printed.has(number), `first block ${number} should be on the card`);
+  // Every call lands on the winner's card: there are no filler calls at all.
+  for (const number of sequence) {
+    assert.ok(printed.has(number), `${number} should be on the winner's card`);
   }
-  // Three random calls that are not on the card.
-  for (const number of sequence.slice(5, 8)) {
-    assert.ok(!printed.has(number), `random block ${number} should be off the card`);
-  }
-  // Three more of the winner's numbers.
-  for (const number of sequence.slice(8, 11)) {
-    assert.ok(printed.has(number), `winner block ${number} should be on the card`);
-  }
-  // One random call, then the final winning number.
-  assert.ok(!printed.has(sequence[11]));
-  assert.equal(sequence[12], plan.finish);
-  assert.ok(printed.has(sequence[12]));
+  assert.equal(sequence[sequence.length - 1], plan.finish);
+  assert.ok(plan.numbers.includes(plan.finish));
 
   const called = new Set();
   for (let index = 0; index < sequence.length; index += 1) {
@@ -168,7 +157,7 @@ test('multi-card real opponents never complete even one line', () => {
   }
 });
 
-test('a production-size table (30 players x 3 cards) still gets a 13-call plan', () => {
+test('a production-size table (30 players x 3 cards) still gets a fast plan', () => {
   for (let run = 0; run < 3; run += 1) {
     const { forced, others, players } = makeTable(44000 + run, 30, 3);
     const plan = createForcedPlan({
@@ -179,7 +168,7 @@ test('a production-size table (30 players x 3 cards) still gets a 13-call plan',
       random: seededRandom(44000 + run),
     });
     assert.ok(plan, `run ${run} should find a safe plan`);
-    assert.equal(plan.sequence.length, 13);
+    assert.ok(plan.sequence.length <= 10);
     replay(plan, forced, others);
   }
 });
@@ -197,8 +186,8 @@ test('a mid-round plan starts from the calls already made and still ends on two 
 
   assert.ok(plan);
   assert.equal(plan.startCalled, called.size);
-  assert.ok(plan.sequence.length <= 13);
-  assert.ok(plan.sequence.slice(0, Math.min(5, plan.sequence.length)).every((n) => plan.numbers.includes(n)));
+  assert.ok(plan.sequence.length <= 10);
+  assert.ok(plan.sequence.every((n) => plan.numbers.includes(n)));
 
   const seen = new Set(called);
   for (const number of plan.sequence) {

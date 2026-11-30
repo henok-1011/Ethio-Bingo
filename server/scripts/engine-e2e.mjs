@@ -1,7 +1,8 @@
 // End-to-end check of the real engine: every round must end with one winner
-// whose shown card highlights exactly 2 lines, forced rounds must be won by the
-// forced player in at most 14 calls, and no other real player may complete even
-// one line at any call of a forced round.
+// whose shown card highlights exactly 2 lines. Forced rounds must now run a
+// normal length (24-45 calls for this table), be won by the forced player on
+// the final call, and keep every other real player from completing even one
+// line at any call.
 // Run: DATABASE_URL=file:./dev.db node scripts/engine-e2e.mjs (local SQLite only)
 import { prisma } from '../src/db.js';
 import { loadSettings, setSetting } from '../src/settings.js';
@@ -94,9 +95,15 @@ async function verifyRound(payload, forced) {
   } else {
     const marked = new Set(shown.marked || []);
     const patterns = completedPatterns(shown.card, marked);
-    if (patterns.length !== 2) problems.push(`shown card has ${patterns.length} patterns: [${patterns}]`);
-    if (exactLineCount(shown.card, marked) !== 2) {
-      problems.push(`shown card highlights ${exactLineCount(shown.card, marked)} lines`);
+    if (forced) {
+      // A forced round must end on exactly the two scripted lines.
+      if (patterns.length !== 2) problems.push(`shown card has ${patterns.length} patterns: [${patterns}]`);
+      if (exactLineCount(shown.card, marked) !== 2) {
+        problems.push(`shown card highlights ${exactLineCount(shown.card, marked)} lines`);
+      }
+    } else if (patterns.length < 2) {
+      // An ordinary winner may pick up a third pattern during the claim window.
+      problems.push(`shown card has ${patterns.length} patterns: [${patterns}]`);
     }
     const cardNumbers = new Set(shown.card.flat().filter(Boolean));
     if ([...marked].some((n) => !cardNumbers.has(n))) problems.push('shown marks contain numbers that are not on the card');
@@ -141,7 +148,9 @@ async function verifyRound(payload, forced) {
     }
   }
   if (forced) {
-    if (calledSeq.length > 14) problems.push(`forced round dragged to ${calledSeq.length} calls`);
+    if (calledSeq.length < 24 || calledSeq.length > 45) {
+      problems.push(`forced round length ${calledSeq.length} calls is outside a normal range`);
+    }
     if (bingoCall !== calledSeq.length) {
       problems.push(`kept calling after the forced bingo (bingo at ${bingoCall}, ${calledSeq.length} calls)`);
     }
