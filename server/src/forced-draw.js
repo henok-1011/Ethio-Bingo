@@ -15,15 +15,21 @@ const FOUR_CORNERS = [
   [0, 4],
   [4, 4],
 ];
+const ROW_LINES = ROWS.map((cells, row) => ({ id: `row:${row}`, cells }));
+const SECOND_LINES = [
+  { id: 'main', cells: MAIN_DIAGONAL },
+  { id: 'up', cells: UPWARD_DIAGONAL },
+  { id: 'corners', cells: FOUR_CORNERS },
+];
 
 /**
  * The lines that can ever be highlighted on a card. Pattern types are coarser
  * than this (`horizontal` covers all five rows), so plans are tracked by exact
- * line instead. That keeps the announced win to exactly the two lines it ended
- * on, even if another row would also have completed.
+ * line instead. That keeps the announced win to exactly the two patterns it
+ * ended on, even if another row would also have completed.
  */
 const PLAN_LINES = [
-  ...ROWS.map((cells, row) => ({ id: `row:${row}`, cells })),
+  ...ROW_LINES,
   { id: 'main', cells: MAIN_DIAGONAL },
   { id: 'up', cells: UPWARD_DIAGONAL },
   { id: 'corners', cells: FOUR_CORNERS },
@@ -35,13 +41,11 @@ const PLAN_LINES = [
  * patterns, so that combination is never used.
  */
 const TWO_PATTERN_PLANS = ROWS.flatMap((cells, row) =>
-  [
-    { id: 'main', cells: MAIN_DIAGONAL },
-    { id: 'up', cells: UPWARD_DIAGONAL },
-    { id: 'corners', cells: FOUR_CORNERS },
-  ].map((second) => ({
+  SECOND_LINES.map((second) => ({
     ids: new Set([`row:${row}`, second.id]),
     cells: [...cells, ...second.cells],
+    row,
+    secondId: second.id,
   })),
 );
 
@@ -71,6 +75,35 @@ function completedLineIds(card, called) {
     if (complete) ids.add(id);
   }
   return ids;
+}
+
+function sameIds(a, b) {
+  const left = new Set(a);
+  const right = new Set(b);
+  if (left.size !== right.size) return false;
+  return [...left].every((id) => right.has(id));
+}
+
+/**
+ * Pattern labels exactly as the game counts them. The game suppresses the
+ * corner pattern whenever a diagonal is complete, so mirror that here. All
+ * completed rows collapse into one `horizontal` pattern.
+ */
+function patternLabelsFromIds(ids) {
+  const main = ids.has('main');
+  const up = ids.has('up');
+  const labels = [];
+  if (main && up) labels.push('diagonal');
+  if (up) labels.push('upward');
+  if (main) labels.push('downward');
+  if (!main && !up && ids.has('corners')) labels.push('fourCorners');
+  if (ROWS.some((_, row) => ids.has(`row:${row}`))) labels.push('horizontal');
+  return labels;
+}
+
+/** The exact lines a two-pattern plan leaves completed. */
+function expectedCompletedLineIds(planIds) {
+  return new Set(planIds);
 }
 
 /**
@@ -113,13 +146,13 @@ function pickFinalNumber({ card, called, missing, ids, random }) {
     for (const number of missing) if (number !== final) before.add(number);
 
     const beforeLines = completedLineIds(card, before);
-    if (beforeLines.size > 1) continue;
+    if (patternLabelsFromIds(beforeLines).length > 1) continue;
 
     const after = new Set(before);
     after.add(final);
     const afterLines = completedLineIds(card, after);
-    if (afterLines.size !== 2) continue;
-    if ([...afterLines].some((id) => !ids.has(id))) continue;
+    if (!sameIds(afterLines, expectedCompletedLineIds(ids))) continue;
+    if (patternLabelsFromIds(afterLines).length !== 2) continue;
     return final;
   }
   return null;
@@ -143,15 +176,19 @@ function orderMissingNumbers({ card, called, missing, final, random }) {
     const first = ordered.slice(0, firstCount);
     const middle = ordered.slice(firstCount);
 
-    const firstLines = completedLineIds(card, new Set([...called, ...first]));
-    if (firstLines.size > 1) continue;
+    const firstPatterns = patternLabelsFromIds(
+      completedLineIds(card, new Set([...called, ...first])),
+    ).length;
+    if (firstPatterns > 1) continue;
 
     const beforeFinal = new Set([...called, ...first, ...middle]);
-    const beforeFinalLines = completedLineIds(card, beforeFinal);
-    if (beforeFinalLines.size > 1) continue;
+    const beforeFinalPatterns = patternLabelsFromIds(
+      completedLineIds(card, beforeFinal),
+    ).length;
+    if (beforeFinalPatterns > 1) continue;
 
     const score =
-      (firstLines.size === 0 ? 0 : 10) + (beforeFinalLines.size === 1 ? 0 : 2);
+      (firstPatterns === 0 ? 0 : 10) + (beforeFinalPatterns === 1 ? 0 : 2);
     if (!best || score < best.score) best = { first, middle, score };
     if (score === 0) break;
   }
@@ -189,11 +226,19 @@ function forcedCardsStayOnPlan({ cards, called, sequence, planIndex, planIds }) 
     }),
   );
   const done = remaining.map((counts) => counts.map((count) => count === 0));
-  const total = (cardIndex) => done[cardIndex].filter(Boolean).length;
+  const completedIds = (cardIndex) => {
+    const ids = new Set();
+    states[cardIndex].lines.forEach((line, index) => {
+      if (done[cardIndex][index]) ids.add(line.id);
+    });
+    return ids;
+  };
+  const patternCount = (cardIndex) =>
+    patternLabelsFromIds(completedIds(cardIndex)).length;
 
-  // A card that already holds two lines would have ended the round before the
-  // plan was committed.
-  if (cards.some((_, index) => total(index) >= 2)) return false;
+  // A card that already holds two patterns would have ended the round before
+  // the plan was committed.
+  if (cards.some((_, index) => patternCount(index) >= 2)) return false;
 
   for (let step = 0; step < sequence.length; step += 1) {
     const number = sequence[step];
@@ -208,20 +253,15 @@ function forcedCardsStayOnPlan({ cards, called, sequence, planIndex, planIds }) 
 
     const last = step === sequence.length - 1;
     for (let cardIndex = 0; cardIndex < states.length; cardIndex += 1) {
-      const count = total(cardIndex);
+      const count = patternCount(cardIndex);
       if (count > 2) return false;
       if (!last && count >= 2) return false;
     }
   }
 
-  if (total(planIndex) !== 2) return false;
-  const plannedLines = new Set(
-    states[planIndex].lines
-      .filter((_, index) => done[planIndex][index])
-      .map((line) => line.id),
-  );
-  if (plannedLines.size !== 2) return false;
-  return [...plannedLines].every((id) => planIds.has(id));
+  const finalIds = completedIds(planIndex);
+  if (!sameIds(finalIds, expectedCompletedLineIds(planIds))) return false;
+  return patternLabelsFromIds(finalIds).length === 2;
 }
 
 /**
@@ -319,8 +359,8 @@ export function createForcedPlan({
       seen.add(key);
 
       const endLines = completedLineIds(card, new Set([...calledSet, ...option.numbers]));
-      if (endLines.size !== 2) continue;
-      if ([...endLines].some((id) => !option.ids.has(id))) continue;
+      if (!sameIds(endLines, expectedCompletedLineIds(option.ids))) continue;
+      if (patternLabelsFromIds(endLines).length !== 2) continue;
 
       if (
         available &&
@@ -445,8 +485,8 @@ export function chooseForcedNumber({ deck, called, forcedPlayer, plan = null } =
  * before the table fills. Opponent cards are generated with no completed line
  * anywhere in that call set, so no real player can ever reach the two patterns
  * needed to win. The selected winner owns one card built to finish on exactly
- * two lines (a row and the four corners) at the last call of a normal-length
- * sequence.
+ * two patterns at the last call of a normal-length sequence: one row paired
+ * with either diagonal or the four corners.
  *
  * This is the long-round path. `createForcedPlan` above remains the fast
  * fallback for an override applied to a round whose cards are already dealt:
@@ -454,7 +494,10 @@ export function chooseForcedNumber({ deck, called, forcedPlayer, plan = null } =
  * fewer.
  */
 const NATURAL_CALL_SET_SIZE = 50;
-const NATURAL_OPTIONAL_CELLS = 7;
+// After 50 calls a normal card has about 50 * (24 / 75) = 16 marked cells. The
+// winner's two lines account for 7-9 cells; the rest are optional called cells
+// placed outside those lines, so the finished card does not look overmarked.
+const NATURAL_MARKED_CELLS = 16;
 // Capping a column at eleven called numbers leaves at least four numbers in
 // that column out of the call set, which is enough for the winner's blockers.
 const NATURAL_COLUMN_CAP = 11;
@@ -471,70 +514,96 @@ function pickColumnNumbers(col, count, used, random) {
 }
 
 /**
- * Builds one winner card and the 50-number call set it needs. The target row
- * and the four corners are all inside the call set; every other line contains
- * at least one blocker number that is never called.
+ * Builds one winner card and the 50-number call set it needs. The row and the
+ * second pattern are all inside the call set; every other line contains at
+ * least one blocker number that is never called.
  */
 function buildWinnerCard(random) {
-  const targetRow = random() < 0.5 ? 1 : 3;
+  const plan =
+    TWO_PATTERN_PLANS[Math.floor(random() * TWO_PATTERN_PLANS.length)] ||
+    TWO_PATTERN_PLANS[0];
+  const second = SECOND_LINES.find((line) => line.id === plan.secondId);
   const card = Array.from({ length: 5 }, () => Array(5).fill(null));
   card[2][2] = 0;
   const used = Array.from({ length: 5 }, () => new Set());
+  const take = (col) => {
+    const [number] = pickColumnNumbers(col, 1, used[col], random);
+    if (!number) throw new Error('forced winner card ran out of numbers');
+    return number;
+  };
 
   const rowNumbers = [];
-  for (let col = 0; col < 5; col += 1) {
-    const [number] = pickColumnNumbers(col, 1, used[col], random);
-    card[col][targetRow] = number;
+  for (const [col, row] of ROWS[plan.row]) {
+    if (col === 2 && row === 2) continue;
+    const number = take(col);
+    card[col][row] = number;
     rowNumbers.push(number);
   }
 
-  const cornerNumbers = [];
-  for (const col of [0, 4]) {
-    const [top, bottom] = pickColumnNumbers(col, 2, used[col], random);
-    card[col][0] = top;
-    card[col][4] = bottom;
-    cornerNumbers.push(top, bottom);
+  const secondNumbers = [];
+  for (const [col, row] of second.cells) {
+    if (col === 2 && row === 2) continue;
+    if (card[col][row] != null) {
+      // The row and the second line can share a cell (a diagonal crosses the
+      // row once, and the corners sit on the top and bottom rows).
+      secondNumbers.push(card[col][row]);
+      continue;
+    }
+    const number = take(col);
+    card[col][row] = number;
+    secondNumbers.push(number);
   }
 
-  // One blocker per non-target row and per diagonal. These cells are the only
-  // guarantee that a third pattern can never complete.
-  const blockers = [
-    [1, 0],
-    [0, 2],
-    [1, 4],
-    targetRow === 1 ? [0, 3] : [0, 1],
-    targetRow === 1 ? [3, 3] : [1, 1],
-    targetRow === 1 ? [1, 3] : [3, 1],
-  ];
+  const targetKeys = new Set();
+  for (const [col, row] of [...ROWS[plan.row], ...second.cells]) {
+    targetKeys.add(`${col}-${row}`);
+  }
 
-  const targetKeys = new Set([
-    ...[0, 1, 2, 3, 4].map((col) => `${col}-${targetRow}`),
-    ...FOUR_CORNERS.map(([col, row]) => `${col}-${row}`),
-  ]);
-  const blockerKeys = new Set(blockers.map(([col, row]) => `${col}-${row}`));
+  // One blocker per remaining line. A blocker is never called, so it prevents
+  // that line from ever completing. The four-corner line is blocked too: a
+  // diagonal only passes through two of the four corners.
+  const targetLineIds = new Set(plan.ids);
+  const blockers = new Set();
+  for (const line of PLAN_LINES) {
+    if (targetLineIds.has(line.id)) continue;
+    if (line.cells.some(([col, row]) => blockers.has(`${col}-${row}`))) continue;
+    const choices = line.cells.filter(([col, row]) => {
+      if (col === 2 && row === 2) return false;
+      const key = `${col}-${row}`;
+      return !targetKeys.has(key) && !blockers.has(key);
+    });
+    if (!choices.length) throw new Error(`unable to block ${line.id}`);
+    const [col, row] = choices[Math.floor(random() * choices.length)];
+    blockers.add(`${col}-${row}`);
+  }
+
   const free = [];
   for (let row = 0; row < 5; row += 1) {
     for (let col = 0; col < 5; col += 1) {
       const key = `${col}-${row}`;
-      if (key === '2-2' || targetKeys.has(key) || blockerKeys.has(key)) continue;
+      if (col === 2 && row === 2) continue;
+      if (targetKeys.has(key) || blockers.has(key)) continue;
       free.push([col, row]);
     }
   }
 
-  const optionalCells = shuffle(free, random).slice(0, NATURAL_OPTIONAL_CELLS);
-  const optionalKeys = new Set(optionalCells.map(([col, row]) => `${col}-${row}`));
-  const extraDead = free.filter(([col, row]) => !optionalKeys.has(`${col}-${row}`));
+  const targetNumberCount = new Set([...rowNumbers, ...secondNumbers]).size;
+  const optionalCount = NATURAL_MARKED_CELLS - targetNumberCount;
+  const optionalCells = shuffle(free, random).slice(0, optionalCount);
+  if (optionalCells.length !== optionalCount) {
+    throw new Error('forced winner card has too few optional cells');
+  }
 
   const optionalNumbers = [];
   for (const [col, row] of optionalCells) {
-    const [number] = pickColumnNumbers(col, 1, used[col], random);
+    const number = take(col);
     card[col][row] = number;
     optionalNumbers.push(number);
   }
 
   const calledNumbers = new Set([
     ...rowNumbers,
-    ...cornerNumbers,
+    ...secondNumbers,
     ...optionalNumbers,
   ]);
   const current = Array.from({ length: 5 }, (_, col) =>
@@ -561,31 +630,30 @@ function buildWinnerCard(random) {
     throw new Error('forced call set has the wrong size');
   }
 
-  for (const [col, row] of [...blockers, ...extraDead]) {
-    const [number] = pickColumnNumbers(col, 1, used[col], random);
-    card[col][row] = number;
-  }
   for (let row = 0; row < 5; row += 1) {
     for (let col = 0; col < 5; col += 1) {
-      if (card[col][row] == null) throw new Error('forced winner card has an empty cell');
+      if (card[col][row] == null) card[col][row] = take(col);
     }
   }
 
-  const expected = new Set([`row:${targetRow}`, 'corners']);
   const completed = completedLineIds(card, calledNumbers);
-  if (
-    completed.size !== 2 ||
-    [...completed].some((id) => !expected.has(id))
-  ) {
-    throw new Error('forced winner card does not end on its two target lines');
+  if (!sameIds(completed, expectedCompletedLineIds(plan.ids))) {
+    throw new Error(
+      `forced winner card ended on [${[...completed]}] instead of [${[...expectedCompletedLineIds(plan.ids)]}]`,
+    );
+  }
+  if (patternLabelsFromIds(completed).length !== 2) {
+    throw new Error('forced winner card has the wrong pattern count');
   }
 
   return {
     card,
     callSet: [...calledNumbers],
-    targetRow,
+    targetRow: plan.row,
+    targetIds: [...plan.ids],
+    secondId: plan.secondId,
     rowNumbers,
-    cornerNumbers,
+    secondNumbers,
     optionalNumbers,
   };
 }
@@ -655,9 +723,10 @@ export function naturalCallCount(cardCount, random = Math.random) {
  * Builds the long, validated call sequence once the table is locked.
  *
  * `cardCount` decides the number of calls, so the winner lands where a normal
- * round would. The winner's corners complete around the middle of the round and
- * the target row completes on the final call. Every other player is replayed
- * against the whole sequence and must stay line-free at every prefix.
+ * round would. The winner's second pattern (diagonal or corners) completes
+ * around the middle of the round and the target row completes on the final
+ * call. Every other player is replayed against the whole sequence and must stay
+ * line-free at every prefix.
  */
 export function buildNaturalPlan({
   script,
@@ -670,17 +739,24 @@ export function buildNaturalPlan({
   if (!forcedPlayer || !Array.isArray(forcedPlayer.cards)) return null;
   const cardIndex = forcedPlayer.cards.indexOf(script.card);
   if (cardIndex < 0) return null;
+  if (!Array.isArray(script.targetIds) || script.targetIds.length !== 2) return null;
 
   const calls = naturalCallCount(cardCount, random);
   if (calls < 24 || calls > script.callSet.length) return null;
 
+  const ids = new Set(script.targetIds);
+  const secondNumbers = [...new Set(script.secondNumbers || [])];
+  const targets = [
+    ...new Set([...(script.rowNumbers || []), ...secondNumbers]),
+  ];
+  if (!targets.length || !secondNumbers.length) return null;
+
   const maxOptional = script.optionalNumbers.length;
   const optionalCount = Math.max(
     0,
-    Math.min(maxOptional, Math.round((24 * calls) / 75) - 9),
+    Math.min(maxOptional, Math.round((24 * calls) / 75) - targets.length),
   );
   const optional = shuffle(script.optionalNumbers, random).slice(0, optionalCount);
-  const targets = [...script.rowNumbers, ...script.cornerNumbers];
   const targetsSet = new Set(targets);
   const allOptional = new Set(script.optionalNumbers);
   const fillerPool = script.callSet.filter(
@@ -694,8 +770,14 @@ export function buildNaturalPlan({
   ];
   if (fillers.length !== calls - targets.length) return null;
 
-  const final =
-    script.rowNumbers[Math.floor(random() * script.rowNumbers.length)];
+  // The final call must be a row number that is not part of the second line,
+  // so the row completes last and the second pattern is already visible.
+  const secondSet = new Set(secondNumbers);
+  const finalCandidates = (script.rowNumbers || []).filter(
+    (number) => !secondSet.has(number),
+  );
+  if (!finalCandidates.length) return null;
+  const final = finalCandidates[Math.floor(random() * finalCandidates.length)];
   const sequence = new Array(calls).fill(null);
   sequence[calls - 1] = final;
 
@@ -707,30 +789,31 @@ export function buildNaturalPlan({
     return slots;
   };
 
-  // Put the last corner in the middle of the round, so the winner shows one
-  // completed pattern for a while before the final call.
-  const cornerAt = Math.max(
+  // Put the last number of the second pattern in the middle of the round, so
+  // the winner shows one completed pattern for a while before the final call.
+  const secondAt = Math.max(
     5,
     Math.min(calls - 3, Math.round(calls * (0.55 + random() * 0.18))),
   );
-  const lastCorner =
-    script.cornerNumbers[
-      Math.floor(random() * script.cornerNumbers.length)
-    ];
-  if (sequence[cornerAt - 1] != null) return null;
-  sequence[cornerAt - 1] = lastCorner;
+  const secondFinal =
+    secondNumbers[Math.floor(random() * secondNumbers.length)];
+  if (sequence[secondAt - 1] != null) return null;
+  sequence[secondAt - 1] = secondFinal;
 
   for (const number of shuffle(
-    script.cornerNumbers.filter((value) => value !== lastCorner),
+    secondNumbers.filter((value) => value !== secondFinal),
     random,
   )) {
-    const slots = freeSlots(cornerAt - 1);
+    const slots = freeSlots(secondAt - 1);
     if (!slots.length) return null;
     sequence[slots[Math.floor(random() * slots.length)]] = number;
   }
 
+  // Every row number that is also on the second line was already placed above.
   for (const number of shuffle(
-    script.rowNumbers.filter((value) => value !== final),
+    (script.rowNumbers || []).filter(
+      (value) => value !== final && !secondSet.has(value),
+    ),
     random,
   )) {
     const slots = freeSlots(calls - 1);
@@ -746,7 +829,6 @@ export function buildNaturalPlan({
   if (sequence.some((number) => number == null)) return null;
   if (new Set(sequence).size !== calls) return null;
 
-  const ids = new Set([`row:${script.targetRow}`, 'corners']);
   if (
     !forcedCardsStayOnPlan({
       cards: forcedPlayer.cards,

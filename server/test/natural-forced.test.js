@@ -48,6 +48,20 @@ function seededRandom(seed) {
   };
 }
 
+// Makes the first random call pick a specific entry of the 15 two-pattern
+// shapes, then falls back to a deterministic seed for the rest of the card.
+function randomForShape(index, seed) {
+  const base = seededRandom(seed);
+  let first = true;
+  return () => {
+    if (first) {
+      first = false;
+      return (index + 0.5) / 15;
+    }
+    return base();
+  };
+}
+
 function tableFor(script, cardCount) {
   const forced = { id: 1, isBot: false, cards: [script.card] };
   const others = Array.from(
@@ -78,13 +92,53 @@ test('builds a 50-number script with a line-free opponent pool', () => {
     }
 
     const winnerLines = lineIds(script.card, called).sort();
-    assert.deepEqual(winnerLines, [`row:${script.targetRow}`, 'corners'].sort());
+    assert.deepEqual(winnerLines, [...script.targetIds].sort());
     assert.equal(completedPatterns(script.card, called).length, 2);
+    const targetNumbers = new Set([...script.rowNumbers, ...script.secondNumbers]);
     assert.equal(
       script.card.flat().filter((number) => number && called.has(number)).length,
-      16,
+      targetNumbers.size + script.optionalNumbers.length,
     );
   }
+});
+
+test('scripted winner can use every row with any second pattern', () => {
+  const seen = new Set();
+  for (let index = 0; index < 15; index += 1) {
+    const seed = 76000 + index;
+    const script = buildForcedScript({
+      seed,
+      slots: 8,
+      random: randomForShape(index, seed),
+    });
+    const expected = [...script.targetIds].sort();
+    assert.equal(expected.length, 2, `shape ${index} has two target lines`);
+    assert.ok(
+      expected.some((id) => /^row:[0-4]$/.test(id)),
+      `shape ${index} has a row`,
+    );
+    assert.ok(
+      expected.some((id) => ['main', 'up', 'corners'].includes(id)),
+      `shape ${index} has a diagonal or the corners`,
+    );
+
+    const called = new Set(script.callSet);
+    assert.deepEqual(
+      lineIds(script.card, called).sort(),
+      expected,
+      `shape ${index} ended on the wrong lines`,
+    );
+    assert.equal(
+      completedPatterns(script.card, called).length,
+      2,
+      `shape ${index} should show two patterns`,
+    );
+    for (const card of script.pool) {
+      assert.equal(lineCount(card, called), 0, `shape ${index} opponent line`);
+    }
+    seen.add(expected.join('+'));
+  }
+  assert.equal(seen.size, 15, 'every row + diagonal/corners combination is used');
 });
 
 test('keeps every pool column unique and reserves the winner columns', () => {
