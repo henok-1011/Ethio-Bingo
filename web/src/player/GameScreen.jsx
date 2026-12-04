@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { etb, seconds } from '../format.js';
 import { COLUMNS, RANGES, callLabel, completedPatternCells, winningPatternCells } from '../bingo.js';
 import { playCallClip, preloadCallClips, stopCallAudio } from '../voice.js';
+import StreakBar from './StreakBar.jsx';
 
 
 function countdown(ms) {
@@ -180,6 +181,8 @@ export default function GameScreen({
   onMark,
   onToggleAutoMark,
   autoMarkBusy,
+  streak,
+  streakLoading,
 }) {
   const maxCards = Math.max(1, Math.min(432, Math.floor(Number(maxCardsProp) || 432)));
   const lastPlayed = useRef(null);
@@ -487,6 +490,8 @@ export default function GameScreen({
             <strong className="jo-stat-value">{calledCount}/75</strong>
           </div>
         </div>
+
+        <StreakBar streak={streak} loading={streakLoading} />
 
         <div className={`jo-live ${showCards ? 'has-cards' : ''}`}>
           <div className="jo-call-column">

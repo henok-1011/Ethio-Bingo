@@ -10,6 +10,7 @@ import { verifyReceiptDeposit } from '../receipt-deposits.js';
 import { setSetting } from '../settings.js';
 import { getDepositAccounts } from '../receipts.js';
 import { referralLinkFor } from './auth.js';
+import { getStreakSummary, revealStreak } from '../streak.js';
 
 const router = Router();
 router.use(requirePlayer);
@@ -90,6 +91,22 @@ router.get(
 router.get('/game/state', (req, res) => {
   res.json(getStateForUser(req.user.id));
 });
+
+router.get(
+  '/streak',
+  asyncHandler(async (req, res) => {
+    res.json(await getStreakSummary(req.user.id));
+  }),
+);
+
+// The wheel result is credited as soon as the card is bought, so revealing it
+// is only the client confirming it has played the animation.
+router.post(
+  '/streak/reveal',
+  asyncHandler(async (req, res) => {
+    res.json(await revealStreak(req.user.id, req.body?.day));
+  }),
+);
 
 router.post(
   '/game/join',

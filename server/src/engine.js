@@ -24,6 +24,7 @@ import {
   createForcedPlan,
 } from './forced-draw.js';
 import { splitBonusRefund, splitBonusStake } from './registration-bonus.js';
+import { recordStreakPlay } from './streak.js';
 
 // Cards are numbered 1..432. Every number is a distinct card and a number
 // can only be bought once per round.
@@ -1379,6 +1380,15 @@ export async function joinRound(user, selection = []) {
     emitToUser(user.id, 'you', getPlayerView(round, user.id));
     broadcastAll();
 
+    // A paid card is the streak's check-in. A streak failure must never undo a
+    // paid seat, so bookkeeping errors are logged and the join still succeeds.
+    let streak = null;
+    try {
+      streak = await recordStreakPlay(user.id);
+    } catch (err) {
+      console.error('[streak] daily play could not be recorded:', err.message);
+    }
+
     return {
       playerId: player.id,
       cards: player.cards,
@@ -1388,6 +1398,7 @@ export async function joinRound(user, selection = []) {
       bonusBalance: updated.bonusBalance,
       prizePool: round.prizePool,
       you: getPlayerView(round, user.id),
+      streak,
     };
   } catch (err) {
     if (committed) {

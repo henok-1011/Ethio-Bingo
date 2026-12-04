@@ -4,11 +4,13 @@ import { io } from 'socket.io-client';
 import { api } from '../api.js';
 import { haptic, tg } from '../telegram.js';
 import { speakPhrase } from '../voice.js';
+import { preloadStreakSounds } from '../sounds.js';
 import { useToast } from '../components/Toast.jsx';
 import TopBar from './TopBar.jsx';
 import GameScreen from './GameScreen.jsx';
 import WalletScreen from './WalletScreen.jsx';
 import WithdrawScreen from './WithdrawScreen.jsx';
+import StreakWheel from './StreakWheel.jsx';
 import Logo from '../components/Logo.jsx';
 
 const TOKEN_KEY = 'bingo_player_token';
@@ -23,6 +25,8 @@ export default function PlayerApp() {
   const [autoMarkBusy, setAutoMarkBusy] = useState(false);
   const [view, setView] = useState('game');
   const [authError, setAuthError] = useState('');
+  const [streak, setStreak] = useState(null);
+  const [streakLoading, setStreakLoading] = useState(true);
   const [voiceOn, setVoiceOn] = useState(() => localStorage.getItem('bingo_voice') !== 'off');
   const toast = useToast();
   const youRef = useRef(null);
@@ -133,6 +137,25 @@ export default function PlayerApp() {
 
   useEffect(() => {
     if (!token) return undefined;
+    let cancelled = false;
+    setStreakLoading(true);
+    api('/api/streak', { token })
+      .then((data) => {
+        if (cancelled) return;
+        setStreak(data);
+        preloadStreakSounds();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setStreakLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return undefined;
     api('/api/game/state', { token })
       .then((state) => {
         setGame(state);
@@ -153,6 +176,7 @@ export default function PlayerApp() {
       setMe((prev) => (prev ? { ...prev, announcement: payload } : prev));
     });
     socket.on('balance', () => refreshMe());
+    socket.on('streak', (payload) => setStreak(payload));
     socket.on('game:started', () => {
       toast('ቁጥሮች እየተጠሩ ነው። መልካም እድል!');
       if (voiceOnRef.current && me?.config?.voiceEnabled !== false) speakPhrase('ጨዋታው ተጀመረ');
@@ -267,6 +291,7 @@ export default function PlayerApp() {
       if (result.prizePool !== undefined) {
         setGame((prev) => (prev ? { ...prev, prizePool: result.prizePool } : prev));
       }
+      if (result.streak) setStreak(result.streak);
       haptic('success');
       await refreshMe();
       return true;
@@ -334,6 +359,23 @@ export default function PlayerApp() {
         })
         .catch(() => {});
       refreshMe();
+    }
+  }
+
+  // The prize is already on the bonus balance; this only records that the
+  // player watched the wheel animation.
+  async function closeStreakWheel() {
+    const day = streak?.pending?.day;
+    setStreak((prev) => (prev ? { ...prev, pending: null } : prev));
+    try {
+      const next = await api('/api/streak/reveal', {
+        token,
+        method: 'POST',
+        body: day ? { day } : {},
+      });
+      if (next) setStreak(next);
+    } catch {
+      /* The reward is already credited; the next /api/streak call will retry. */
     }
   }
 
@@ -426,11 +468,15 @@ export default function PlayerApp() {
             onMark={markNumber}
             onToggleAutoMark={toggleAutoMark}
             autoMarkBusy={autoMarkBusy}
+            streak={streak}
+            streakLoading={streakLoading}
           />
         )}
         {view === 'wallet' && <WalletScreen me={me} token={token} refreshMe={refreshMe} />}
         {view === 'withdraw' && <WithdrawScreen me={me} token={token} refreshMe={refreshMe} />}
       </main>
+
+      <StreakWheel streak={streak} sfxOn={voiceOn} onClose={closeStreakWheel} />
 
       <nav className="bottom-nav">
         <button type="button" className={view === 'game' ? 'active' : ''} onClick={() => navigate('game')}>

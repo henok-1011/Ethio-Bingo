@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   maxAutoVerify: '500000', // 5,000 ETB
   agentMinWithdraw: '5000', // 50 ETB
   agentCardCommission: '50', // 0.50 ETB per successful card purchase
+  streakEnabled: '1', // daily streak wheel + tier ladder
   nextWinner: 'none', // JSON override applied to the next round
   announcementText: '', // latest in-app announcement shown to players
   announcementImage: '',

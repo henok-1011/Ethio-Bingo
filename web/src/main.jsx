@@ -5,6 +5,7 @@ import App from './App.jsx';
 import { ToastProvider } from './components/Toast.jsx';
 import { initTelegram } from './telegram.js';
 import './styles.css';
+import './streak.css';
 
 initTelegram();
 

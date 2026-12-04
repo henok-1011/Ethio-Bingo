@@ -27,6 +27,11 @@ model User {
   hasPlayed         Boolean            @default(false)
   isBanned          Boolean            @default(false)
   autoMark          Boolean            @default(true)
+  streakCount       Int                @default(0) // consecutive days with a paid card
+  longestStreak     Int                @default(0)
+  lastStreakDay     String? // YYYY-MM-DD in Africa/Addis_Ababa
+  tierWeeks         Int                @default(0) // completed streak weeks = tier index
+  streakFreezes     Int                @default(0) // missed-day shields, max 2
   createdAt         DateTime           @default(now())
   agent             Agent?             @relation("AgentAccount")
   transactions      Transaction[]
@@ -34,9 +39,27 @@ model User {
   withdrawals       Withdrawal[]
   deposits          Deposit[]
   referral          Referral?
+  streakRewards     StreakReward[]
   agentTransactions AgentTransaction[] @relation("CommissionSourceUser")
 
   @@index([referredByAgentId])
+}
+
+model StreakReward {
+  id           Int      @id @default(autoincrement())
+  userId       Int
+  day          String // YYYY-MM-DD in Africa/Addis_Ababa, one spin per player per day
+  tierIndex    Int // tier the wheel was drawn from
+  dayNumber    Int // 1..7 inside the week
+  prize        Int // santim, credited to the play-only bonus balance
+  segmentIndex Int // which wheel segment won, for the client animation
+  tierUp       Boolean  @default(false)
+  revealed     Boolean  @default(false) // client has shown the wheel result
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id])
+
+  @@unique([userId, day])
+  @@index([userId, createdAt])
 }
 
 model Agent {
