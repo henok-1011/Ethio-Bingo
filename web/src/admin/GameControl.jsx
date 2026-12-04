@@ -6,6 +6,14 @@ import { useToast } from '../components/Toast.jsx';
 
 const CARD_COLUMNS = ['B', 'I', 'N', 'G', 'O'];
 
+function parseNextWinner(value) {
+  try {
+    return value && value !== 'none' ? JSON.parse(value) : null;
+  } catch {
+    return null;
+  }
+}
+
 function toForm(settings) {
   return {
     stake: Number(settings.stake) / 100,
@@ -76,6 +84,18 @@ export default function GameControl({ token }) {
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  // A bot override is a standing selection. Keep the dropdown on "A bot"
+  // across reloads and saved settings, and drop back to "No override" when the
+  // queue is cleared.
+  useEffect(() => {
+    const queued = parseNextWinner(settings?.nextWinner);
+    setWinnerType((current) => {
+      if (queued?.type === 'bot') return 'bot';
+      if (current === 'bot') return 'none';
+      return current;
+    });
+  }, [settings?.nextWinner]);
 
   useEffect(() => {
     if (!userSearch.trim()) {
@@ -219,6 +239,8 @@ export default function GameControl({ token }) {
             ? 'Bot winner override active: a bot wins every round until you clear it or pick a specific player.'
             : `Winner override set for ${where}: ${result.nextWinner.name || result.nextWinner.type}.`,
       );
+      setWinnerType(result.nextWinner?.type || 'none');
+      if (result.nextWinner?.type !== 'user') setWinnerUserId('');
       await loadSettings();
     } catch (err) {
       toast(err.message, 'error');
@@ -228,6 +250,8 @@ export default function GameControl({ token }) {
   async function clearWinner() {
     try {
       await api('/api/admin/game/next-winner', { token, method: 'POST', body: { type: 'none' } });
+      setWinnerType('none');
+      setWinnerUserId('');
       toast('Winner override cleared.');
       await loadSettings();
     } catch (err) {
@@ -310,13 +334,7 @@ export default function GameControl({ token }) {
 
   if (!form) return <div className="panel">Loading settings…</div>;
 
-  const queuedOverride = (() => {
-    try {
-      return settings?.nextWinner && settings.nextWinner !== 'none' ? JSON.parse(settings.nextWinner) : null;
-    } catch {
-      return null;
-    }
-  })();
+  const queuedOverride = parseNextWinner(settings?.nextWinner);
   const override = game?.forcedWinner || queuedOverride;
   const overrideIsLive = Boolean(game?.forcedWinner);
 
@@ -811,8 +829,12 @@ export default function GameControl({ token }) {
                 choose a specific player.
               </div>
             )}
-            <button type="submit" className="btn primary" disabled={winnerType === 'none'}>
-              Set next winner
+            <button
+              type="submit"
+              className="btn primary"
+              disabled={winnerType === 'none' && !override}
+            >
+              {winnerType === 'none' ? 'Clear override' : 'Set next winner'}
             </button>
           </form>
         </section>

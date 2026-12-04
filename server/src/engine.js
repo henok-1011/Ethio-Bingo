@@ -610,6 +610,16 @@ async function rescriptWaitingRound(round, override) {
 }
 
 /**
+ * Setting to store after an override is applied. A bot selection is standing,
+ * so it stays queued. A player selection is one-time: once it reaches a round
+ * the queue clears, which also cancels any standing bot selection.
+ */
+export function queuedWinnerSetting(override, appliedTo) {
+  if (override.type === 'bot') return JSON.stringify({ type: 'bot' });
+  return appliedTo ? 'none' : JSON.stringify(override);
+}
+
+/**
  * Applies a winner override to the round that is currently accepting it.
  * A waiting round accepts any player (they can still buy a card); a calling
  * round only accepts a player who already holds a card. A bot override uses

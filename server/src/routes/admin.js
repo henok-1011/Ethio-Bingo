@@ -8,7 +8,13 @@ import { requireStaff } from '../auth.js';
 import { asyncHandler, AppError } from '../util.js';
 import { adminOverview, exportCsv, phoneStatusWhere } from '../analytics.js';
 import { getSettings, updateSettings } from '../settings.js';
-import { adminRoundDetails, applyWinnerToCurrentRound, clearWinnerOverride, startRoundNow } from '../engine.js';
+import {
+  adminRoundDetails,
+  applyWinnerToCurrentRound,
+  clearWinnerOverride,
+  queuedWinnerSetting,
+  startRoundNow,
+} from '../engine.js';
 import {
   adjustBalance,
   approveAgentWithdrawal,
@@ -609,11 +615,9 @@ router.post(
     const appliedTo = await applyWinnerToCurrentRound(override);
     const scope = appliedTo || 'next';
     // A bot override is persistent: keep it queued so the next round creates
-    // another bot win. A player override is only queued when it could not be
-    // applied to the current round, and the engine clears it once used.
-    if (override.type === 'bot' || !appliedTo) {
-      await setSetting('nextWinner', JSON.stringify(override));
-    }
+    // another bot win. A player override is one-time: if it reached a round,
+    // clearing the queue also cancels any standing bot selection.
+    await setSetting('nextWinner', queuedWinnerSetting(override, appliedTo));
 
     await prisma.adminAction.create({
       data: {
