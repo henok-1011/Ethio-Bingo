@@ -10,7 +10,7 @@ export const DEFAULT_SETTINGS = {
   registrationBonusEnabled: '1', // welcome bonus for newly created players
   registrationBonus: '5000', // 50 ETB, stored in santim
   botCount: '8',
-  botAuto: '1', // auto-adjust bots (max 50); manual uses botCount exactly with no cap
+  botAuto: '1', // auto ranges up to botCount; manual uses botCount exactly
   waitSeconds: '30', // card selection window
   callIntervalMs: '3000',
   roundEndDelayMs: '8000',
@@ -20,6 +20,7 @@ export const DEFAULT_SETTINGS = {
   minWithdraw: '5000', // 50 ETB
   maxAutoVerify: '500000', // 5,000 ETB
   agentMinWithdraw: '5000', // 50 ETB
+  agentCardCommission: '50', // 0.50 ETB per successful card purchase
   nextWinner: 'none', // JSON override applied to the next round
   announcementText: '', // latest in-app announcement shown to players
   announcementImage: '',

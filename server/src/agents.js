@@ -1,12 +1,23 @@
 import { prisma } from './db.js';
 import { emitToUser } from './realtime.js';
+import { getSettings } from './settings.js';
 
-/** Fixed agent commission for every successful card purchase. */
-export const AGENT_CARD_COMMISSION_SANTIM = 50;
+/** Default per-card agent commission (0.50 ETB), used until an admin changes it. */
+export const DEFAULT_AGENT_CARD_COMMISSION_SANTIM = 50;
 
-export function cardPurchaseCommissionSantim(cardCount = 1) {
+/** Configured commission for one successful card purchase, in santim. */
+export function agentCardCommissionSantim(settings = getSettings()) {
+  const value = Math.floor(Number(settings?.agentCardCommission));
+  return Number.isFinite(value) ? Math.max(0, value) : DEFAULT_AGENT_CARD_COMMISSION_SANTIM;
+}
+
+export function cardPurchaseCommissionSantim(
+  cardCount = 1,
+  perCardSantim = agentCardCommissionSantim(),
+) {
   const count = Math.max(0, Math.floor(Number(cardCount) || 0));
-  return count * AGENT_CARD_COMMISSION_SANTIM;
+  const perCard = Math.max(0, Math.floor(Number(perCardSantim) || 0));
+  return count * perCard;
 }
 
 export function cardCommissionNote(gameId, slot) {
@@ -68,9 +79,9 @@ export async function linkReferral(user, rawCode) {
 }
 
 /**
- * Credits 0.50 ETB for every successfully purchased card. The returned array
- * is aligned with the purchased card slots so a deselection can reverse the
- * exact transaction later.
+ * Credits the configured per-card commission for every successfully purchased
+ * card. The returned array is aligned with the purchased card slots so a
+ * deselection can reverse the exact transaction later.
  */
 export async function creditCardPurchaseCommissions({ user, gameId, slots }) {
   const cardSlots = Array.isArray(slots)
@@ -80,9 +91,12 @@ export async function creditCardPurchaseCommissions({ user, gameId, slots }) {
     return cardSlots.map(() => null);
   }
 
+  const commissionSantim = agentCardCommissionSantim();
+  if (!commissionSantim) return cardSlots.map(() => null);
+
   try {
     const result = await prisma.$transaction(async (tx) => {
-      const total = cardPurchaseCommissionSantim(cardSlots.length);
+      const total = cardPurchaseCommissionSantim(cardSlots.length, commissionSantim);
       const agent = await tx.agent.update({
         where: { id: user.referredByAgentId },
         data: {
@@ -97,7 +111,7 @@ export async function creditCardPurchaseCommissions({ user, gameId, slots }) {
           data: {
             agentId: agent.id,
             type: 'card_purchase_commission',
-            amount: AGENT_CARD_COMMISSION_SANTIM,
+            amount: commissionSantim,
             referenceUserId: user.id,
             status: 'completed',
             note: cardCommissionNote(gameId, slot),

@@ -132,8 +132,8 @@ npm start          # http://localhost:4000
 - Bots join each round per admin setting with random male Ethiopian first names (some with a chat emoji)
   and cards. Their card purchases are
   spread across the waiting window, so the table fills gradually instead of every bot appearing
-  the instant the picker opens. Auto mode varies the baseline and never exceeds 50 bots; manual
-  mode uses the exact count entered with no 50-bot cap and keeps that count for the round. They
+  the instant the picker opens. Auto mode varies the table each round and never exceeds the number
+  entered in the bot-count field; manual mode uses that exact count and keeps it for the round. They
   claim with a 3–6 s human-like delay and hold while a
   real player already has bingo, giving that player a few seconds to claim first. With a forced
   human winner, bots are held until that player claims (or the deck runs out), and the draw is
@@ -224,13 +224,15 @@ Withdrawals are always manual: request reserves the balance, admin sends money, 
 ## 6. Agent referral & commissions
 
 Attribution is permanent (`users.referredByAgentId` + `referrals` row) and self-referral is blocked.
-The only agent commission is a fixed **0.50 ETB for every successful card purchase** by a referred
-player. Deposits, activity levels, gameplay stakes and all other events pay no commission. If a
-card is deselected or refunded in the waiting window, its 0.50 ETB commission is reversed.
+The agent commission is a configurable **per-card rate, 0.50 ETB by default**, for every successful
+card purchase by a referred player. Admins set it in **Admin → Game Control → Agent commission
+settings**, entered in ETB (0.50 = 50 santim). Deposits, activity levels, gameplay stakes and all
+other events pay no commission. If a card is deselected or refunded in the waiting window, its
+commission is reversed.
 
 | Event | Formula | Default |
 |-------|---------|---------|
-| Card purchase commission | `cardCount * 50 santim` | 0.50 ETB per card |
+| Card purchase commission | `cardCount * agentCardCommission` | 0.50 ETB per card (configurable) |
 | Minimum agent withdrawal | `agentMinWithdraw` | 50 ETB |
 
 A referred user becomes “active” on their first paid stake. Each card purchase creates a separate
@@ -256,7 +258,9 @@ referral downline and ledger.
   rounds, average stake/players, biggest win, GMV, 14-day line and bar charts, money-flow donut,
   pending queues, CSV exports.
 - **Game control:** live round state (status, players, calls, pool, timer, forced winner, real
-  players and their bingo state), game settings (stake, bots 0–50, wait time, call interval, round
+  players and their bingo state), a standing bot winner override (kept for every round with a fresh bot
+  name and card number until cleared) and a one-time player override, game settings (stake, auto
+  maximum / manual bot count, wait time, call interval, round
   delay, fee %, auto-start, global voice, min withdrawal, auto-verify limit), start round now,
   audited next-winner override (specific player or a bot), Telegram broadcast with an optional image.
 - **Users:** search, balances, referral info, expandable detail with ledger/games/referrals,

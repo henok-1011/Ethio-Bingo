@@ -1,18 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTO_BOT_LIMIT, botJoinDelays, botSeatTarget, isBotAuto, randomBotName } from '../src/bots.js';
+import { botJoinDelays, botSeatTarget, isBotAuto, randomBotName } from '../src/bots.js';
 
-test('auto mode varies the baseline over a wider range without exceeding 50', () => {
+test('auto mode varies the table without exceeding the configured maximum', () => {
   assert.equal(isBotAuto({}), true);
   assert.equal(botSeatTarget({ botCount: '8' }, () => 0), 4);
-  assert.equal(botSeatTarget({ botCount: '8' }, () => 0.999), 22);
+  assert.equal(botSeatTarget({ botCount: '8' }, () => 0.999), 8);
   assert.equal(botSeatTarget({ botCount: '50' }, () => 0), 43);
-  assert.equal(botSeatTarget({ botCount: '50' }, () => 0.999), AUTO_BOT_LIMIT);
+  assert.equal(botSeatTarget({ botCount: '50' }, () => 0.999), 50);
   assert.equal(botSeatTarget({ botCount: '0' }), 0);
-  assert.equal(botSeatTarget({ botCount: '99' }, () => 0.999), AUTO_BOT_LIMIT);
+  // The field value is the ceiling, so numbers above the old 50 cap work too.
+  assert.equal(botSeatTarget({ botCount: '99' }, () => 0), 92);
+  assert.equal(botSeatTarget({ botCount: '99' }, () => 0.999), 99);
 });
 
-test('manual mode uses the exact count with no 50-bot cap', () => {
+test('auto mode never exceeds a maximum below the normal floor of four', () => {
+  assert.equal(botSeatTarget({ botCount: '1' }), 1);
+  assert.equal(botSeatTarget({ botCount: '2' }), 2);
+  assert.equal(botSeatTarget({ botCount: '3' }), 3);
+  assert.equal(botSeatTarget({ botCount: '4' }), 4);
+});
+
+test('manual mode uses the exact count', () => {
   assert.equal(isBotAuto({ botAuto: '0' }), false);
   assert.equal(botSeatTarget({ botAuto: '0', botCount: '0' }), 0);
   assert.equal(botSeatTarget({ botAuto: '0', botCount: '51' }), 51);

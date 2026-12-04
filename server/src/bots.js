@@ -1,24 +1,22 @@
-export const AUTO_BOT_LIMIT = 50;
-
 /** Auto is the default so existing installations keep their current behaviour. */
 export function isBotAuto(settings = {}) {
   return String(settings.botAuto ?? '1') !== '0';
 }
 
 /**
- * Auto mode spreads the admin baseline over a wider range so consecutive
- * rounds do not cluster around the same table size. It never exceeds 50.
- * Manual mode is exact: the entered number is used as-is with no 50-bot cap.
+ * Auto mode varies the table each round so consecutive rounds do not cluster
+ * around the same size. The number entered in the admin bot-count field is the
+ * ceiling: the round is dealt between a lower bound and that number, never
+ * above it. Manual mode is exact: the entered number is used as-is.
  */
 export function botSeatTarget(settings = {}, random = Math.random) {
   const parsed = Math.floor(Number(settings?.botCount));
   const requested = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   if (!isBotAuto(settings)) return requested;
 
-  const baseline = Math.min(AUTO_BOT_LIMIT, requested);
-  if (baseline <= 0) return 0;
-  const min = Math.max(4, baseline - 7);
-  const max = Math.max(min, Math.min(AUTO_BOT_LIMIT, baseline + 14));
+  if (requested <= 0) return 0;
+  const max = requested;
+  const min = Math.min(max, Math.max(4, max - 7));
   return min + Math.floor(random() * (max - min + 1));
 }
 

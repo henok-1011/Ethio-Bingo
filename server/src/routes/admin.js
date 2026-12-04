@@ -9,7 +9,6 @@ import { asyncHandler, AppError } from '../util.js';
 import { adminOverview, exportCsv, phoneStatusWhere } from '../analytics.js';
 import { getSettings, updateSettings } from '../settings.js';
 import { adminRoundDetails, applyWinnerToCurrentRound, clearWinnerOverride, startRoundNow } from '../engine.js';
-import { AUTO_BOT_LIMIT } from '../bots.js';
 import {
   adjustBalance,
   approveAgentWithdrawal,
@@ -23,7 +22,7 @@ import {
 import { setSetting } from '../settings.js';
 import { broadcastTelegram, requestPhoneFromUser, sendPlayBonusMessages } from '../telegram.js';
 import { broadcast } from '../realtime.js';
-import { uniqueReferralCode } from '../agents.js';
+import { agentCardCommissionSantim, uniqueReferralCode } from '../agents.js';
 import { referralLinkFor } from './auth.js';
 import { VOICE_DIR } from '../paths.js';
 import { maskName } from '../util.js';
@@ -387,6 +386,7 @@ router.get(
     });
     res.json({
       agent: { ...agent, referralLink: referralLinkFor(agent.referralCode) },
+      config: { cardCommission: agentCardCommissionSantim() },
       referrals: referrals.map((r) => ({
         userId: r.userId,
         name: maskName(r.user.firstName || r.user.username),
@@ -608,7 +608,12 @@ router.post(
 
     const appliedTo = await applyWinnerToCurrentRound(override);
     const scope = appliedTo || 'next';
-    if (!appliedTo) await setSetting('nextWinner', JSON.stringify(override));
+    // A bot override is persistent: keep it queued so the next round creates
+    // another bot win. A player override is only queued when it could not be
+    // applied to the current round, and the engine clears it once used.
+    if (override.type === 'bot' || !appliedTo) {
+      await setSetting('nextWinner', JSON.stringify(override));
+    }
 
     await prisma.adminAction.create({
       data: {
@@ -642,22 +647,13 @@ router.put(
         Math.round(parsePositive(body.registrationBonus, 'registration bonus', { min: 0, max: 10000 }) * 100),
       );
     }
-    const botAuto = body.botAuto !== undefined
-      ? Boolean(body.botAuto)
-      : String(getSettings().botAuto ?? '1') !== '0';
-    if (body.botAuto !== undefined) patch.botAuto = botAuto ? '1' : '0';
+    if (body.botAuto !== undefined) patch.botAuto = body.botAuto ? '1' : '0';
     if (body.botCount !== undefined) {
-      const raw = Number(body.botCount);
-      if (botAuto && raw > AUTO_BOT_LIMIT) {
-        throw new AppError(`Automatic bot count cannot exceed ${AUTO_BOT_LIMIT}. Switch to manual for a higher exact count.`);
-      }
+      // The same field is the auto-mode ceiling and the exact manual count.
       patch.botCount = String(Math.round(parsePositive(body.botCount, 'bot count', {
         min: 0,
-        max: botAuto ? AUTO_BOT_LIMIT : Number.MAX_SAFE_INTEGER,
+        max: Number.MAX_SAFE_INTEGER,
       })));
-    } else if (body.botAuto !== undefined && botAuto) {
-      // Switching a large manual count back to auto must respect the auto ceiling.
-      patch.botCount = String(Math.min(AUTO_BOT_LIMIT, Math.max(0, Number(getSettings().botCount) || 0)));
     }
     if (body.waitSeconds !== undefined) patch.waitSeconds = String(Math.round(parsePositive(body.waitSeconds, 'wait time', { min: 5, max: 300 })));
     if (body.callIntervalMs !== undefined) patch.callIntervalMs = String(Math.round(parsePositive(body.callIntervalMs, 'call interval', { min: 1000, max: 30000 })));
@@ -668,6 +664,11 @@ router.put(
     if (body.minWithdraw !== undefined) patch.minWithdraw = String(Math.round(parsePositive(body.minWithdraw, 'minimum withdrawal', { min: 1, max: 100000 }) * 100));
     if (body.maxAutoVerify !== undefined) patch.maxAutoVerify = String(Math.round(parsePositive(body.maxAutoVerify, 'auto verify limit', { min: 1, max: 1000000 }) * 100));
     if (body.agentMinWithdraw !== undefined) patch.agentMinWithdraw = String(Math.round(parsePositive(body.agentMinWithdraw, 'agent minimum withdrawal', { min: 1, max: 100000 }) * 100));
+    if (body.agentCardCommission !== undefined) {
+      patch.agentCardCommission = String(
+        Math.round(parsePositive(body.agentCardCommission, 'agent commission', { min: 0, max: 10000 }) * 100),
+      );
+    }
     if (body.receiptAllowed !== undefined) patch.receiptAllowed = body.receiptAllowed ? '1' : '0';
     if (body.smsAllowed !== undefined) patch.smsAllowed = body.smsAllowed ? '1' : '0';
     const updated = await updateSettings(patch, req.staff.sid);

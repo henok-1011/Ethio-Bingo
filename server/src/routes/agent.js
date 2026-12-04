@@ -4,7 +4,7 @@ import { requireStaff } from '../auth.js';
 import { asyncHandler, AppError, maskName } from '../util.js';
 import { getSettings } from '../settings.js';
 import { BANKS, requestAgentWithdrawal } from '../wallet.js';
-import { AGENT_CARD_COMMISSION_SANTIM } from '../agents.js';
+import { agentCardCommissionSantim } from '../agents.js';
 import { referralLinkFor } from './auth.js';
 
 const router = Router();
@@ -52,7 +52,7 @@ router.get(
       },
       config: {
         minWithdraw: Number(settings.agentMinWithdraw),
-        cardCommission: AGENT_CARD_COMMISSION_SANTIM,
+        cardCommission: agentCardCommissionSantim(settings),
         stake: Number(settings.stake),
         banks: BANKS,
       },

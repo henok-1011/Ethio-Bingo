@@ -57,7 +57,7 @@ export default function Overview({ token, onNavigate }) {
           hint="Fees net of bot-funded prize top-ups, plus stakes kept when no real winner"
           tone="green"
         />
-        <Stat label="Agent commissions" value={money(t.agentCommissions)} hint="0.50 ETB per referred card purchase" />
+        <Stat label="Agent commissions" value={money(t.agentCommissions)} hint="Configured per referred card purchase" />
         <Stat label="Agent payouts" value={money(t.agentPayouts)} hint="Commissions, bonuses and adjustments" />
         <Stat label="Play bonuses" value={money(t.playBonuses)} hint="Play-only registration and manual bonuses" />
         <Stat label="Net revenue" value={money(t.netRevenue)} hint="Revenue − agent payouts − play bonuses" tone="green" />

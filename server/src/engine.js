@@ -398,8 +398,9 @@ async function resolveNextWinner() {
     }
   }
   if (parsed.type === 'bot') {
-    // The display name is assigned from the Ethiopian name pool when the
-    // forced bot is seated, so old queued "Lucky Bot" names are ignored.
+    // A bot override is a standing selection: every new round reads it again
+    // and assigns a fresh Ethiopian name and a random card number. Old queued
+    // names are ignored.
     return { type: 'bot' };
   }
   return null;
@@ -501,7 +502,9 @@ async function createRound() {
       where: { id: game.id },
       data: { status: 'WAITING', prizePool: round.prizePool },
     });
-    if (forced) await setSetting('nextWinner', 'none');
+    // A bot override repeats every round until the admin changes it. A player
+    // override is consumed by the one round it was queued for.
+    if (forced && forced.type !== 'bot') await setSetting('nextWinner', 'none');
     await prisma.adminAction.create({
       data: {
         actionType: 'round_create',
@@ -626,7 +629,7 @@ export async function applyWinnerToCurrentRound(override) {
   if (round.status === 'WAITING') {
     if (round.waitEndsAt - Date.now() <= WAITING_LOCK_MS) return null;
     if (await rescriptWaitingRound(round, override)) {
-      await setSetting('nextWinner', 'none');
+      if (override.type !== 'bot') await setSetting('nextWinner', 'none');
       await prisma.game
         .update({
           where: { id: round.id },
@@ -708,7 +711,7 @@ export async function applyWinnerToCurrentRound(override) {
     }
     round.forcedWinAt = round.called.size + round.forcedPlan.sequence.length;
   }
-  await setSetting('nextWinner', 'none');
+  if (override.type !== 'bot') await setSetting('nextWinner', 'none');
   await prisma.game
     .update({
       where: { id: round.id },

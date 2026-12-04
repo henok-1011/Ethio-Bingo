@@ -22,6 +22,7 @@ function toForm(settings) {
     minWithdraw: Number(settings.minWithdraw) / 100,
     maxAutoVerify: Number(settings.maxAutoVerify) / 100,
     agentMinWithdraw: Number(settings.agentMinWithdraw) / 100,
+    agentCardCommission: Number(settings.agentCardCommission) / 100,
   };
 }
 
@@ -118,8 +119,8 @@ export default function GameControl({ token }) {
     setForm((prev) => ({
       ...prev,
       botAuto,
-      // Auto mode has a hard ceiling of 50; manual mode keeps the exact value.
-      botCount: botAuto ? Math.min(50, Math.max(0, Number(prev.botCount) || 0)) : prev.botCount,
+      // The field is the auto-mode ceiling and the exact manual count.
+      botCount: botAuto ? Math.max(0, Number(prev.botCount) || 0) : prev.botCount,
     }));
   };
 
@@ -212,9 +213,11 @@ export default function GameControl({ token }) {
           ? 'the current waiting round'
           : 'the current calling round';
       toast(
-        result.nextWinner
-          ? `Winner override set for ${where}: ${result.nextWinner.name || result.nextWinner.type}.`
-          : 'Winner override cleared.',
+        !result.nextWinner
+          ? 'Winner override cleared.'
+          : result.nextWinner.type === 'bot'
+            ? 'Bot winner override active: a bot wins every round until you clear it or pick a specific player.'
+            : `Winner override set for ${where}: ${result.nextWinner.name || result.nextWinner.type}.`,
       );
       await loadSettings();
     } catch (err) {
@@ -621,12 +624,11 @@ export default function GameControl({ token }) {
                 <input type="number" min="1" value={form.stake} onChange={set('stake')} />
               </label>
               <label className="field">
-                <span>{form.botAuto ? 'Auto table baseline (0 = no bots)' : 'Exact bot count (manual)'}</span>
+                <span>{form.botAuto ? 'Max bots for auto mode (0 = no bots)' : 'Exact bot count (manual)'}</span>
                 <input
                   type="number"
                   min="0"
                   step="1"
-                  max={form.botAuto ? 50 : undefined}
                   value={form.botCount}
                   onChange={set('botCount')}
                 />
@@ -634,12 +636,12 @@ export default function GameControl({ token }) {
             </div>
             <label className="check">
               <input type="checkbox" checked={form.botAuto} onChange={setBotAuto} />
-              Auto-adjust bot count (maximum 50)
+              Auto-adjust bot count (up to the maximum above)
             </label>
             <p className="fine-print">
               {form.botAuto
-                ? 'Auto mode varies the baseline each round and keeps the table at or below 50 bots.'
-                : 'Manual mode adds exactly the number entered, with no 50-bot cap. Real players join in addition to the bots.'}
+                ? 'Auto mode varies the table each round and never goes above the number entered.'
+                : 'Manual mode adds exactly the number entered. Real players join in addition to the bots.'}
             </p>
             <div className="field-row">
               <label className="field">
@@ -709,14 +711,26 @@ export default function GameControl({ token }) {
           </div>
           <form className="settings-form" onSubmit={saveSettings}>
             <div className="notice">
-              Fixed commission: <strong>0.50 ETB</strong> for every successful card purchase by a referred player.
-              No deposit, activity, or gameplay commission is paid. Deselecting or refunding a card reverses its
-              0.50 ETB commission.
+              Commission: <strong>{etb(Number(form.agentCardCommission) * 100)} ETB</strong> for every successful
+              card purchase by a referred player. No deposit, activity, or gameplay commission is paid. Deselecting
+              or refunding a card reverses that card&apos;s commission.
             </div>
-            <label className="field">
-              <span>Min agent withdrawal (ETB)</span>
-              <input type="number" min="1" value={form.agentMinWithdraw} onChange={set('agentMinWithdraw')} />
-            </label>
+            <div className="field-row">
+              <label className="field">
+                <span>Commission per card (ETB)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.agentCardCommission}
+                  onChange={set('agentCardCommission')}
+                />
+              </label>
+              <label className="field">
+                <span>Min agent withdrawal (ETB)</span>
+                <input type="number" min="1" value={form.agentMinWithdraw} onChange={set('agentMinWithdraw')} />
+              </label>
+            </div>
             <button type="submit" className="btn primary" disabled={saving}>
               {saving ? 'Saving…' : 'Save commission settings'}
             </button>
@@ -732,15 +746,20 @@ export default function GameControl({ token }) {
           </div>
           <p className="muted small">
             Applies to the current waiting round. If the round is already calling, the player must already hold a card
-            in it; otherwise the override waits for the next round. Bots are held back while a human winner is forced.
-            Every override is written to the audit log.
+            in it; otherwise the override waits for the next round. A bot stays selected for every round until you clear
+            it or choose a specific player; a specific player wins once. Bots are held back while a human winner is
+            forced. Every override is written to the audit log.
           </p>
           <div className="current-override">
             Current: <strong>{override ? `${override.name || 'Random bot'} (${override.type})` : 'none'}</strong>
             {override && (
               <>
                 <span className="muted small">
-                  {overrideIsLive ? ' · current round' : ' · queued for the next available round'}
+                  {override.type === 'bot'
+                    ? ' · repeats every round'
+                    : overrideIsLive
+                      ? ' · current round'
+                      : ' · queued for the next available round'}
                 </span>
                 <button type="button" className="link-btn" onClick={clearWinner}>
                   clear
@@ -788,7 +807,8 @@ export default function GameControl({ token }) {
             )}
             {winnerType === 'bot' && (
               <div className="notice">
-                A random Ethiopian name is assigned automatically when the bot joins the round.
+                The bot gets a new Ethiopian name and card number every round, and stays selected until you clear it or
+                choose a specific player.
               </div>
             )}
             <button type="submit" className="btn primary" disabled={winnerType === 'none'}>

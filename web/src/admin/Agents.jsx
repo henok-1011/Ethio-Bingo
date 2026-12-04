@@ -349,7 +349,7 @@ export default function Agents({ token }) {
             </div>
             <div>
               <span className="muted small">Commission rule</span>
-              <strong>0.50 ETB / card</strong>
+              <strong>{etb(detail.config?.cardCommission ?? 0)} ETB / card</strong>
             </div>
             <div>
               <span className="muted small">Created</span>
