@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 const COLORS = ['#f5c542', '#4ade80', '#60a5fa', '#f472b6', '#fb923c', '#a78bfa'];
 
@@ -8,7 +8,11 @@ function niceMax(value) {
   return Math.ceil(value / power) * power;
 }
 
-export function LineChart({ data, series, height = 190 }) {
+const formatExact = (value) =>
+  (Number(value) || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+export function LineChart({ data, series, height = 190, unit = 'ETB' }) {
+  const [active, setActive] = useState(null);
   const width = 640;
   const pad = 34;
   const max = niceMax(Math.max(1, ...data.flatMap((row) => series.map((s) => Number(row[s.key]) || 0))));
@@ -22,48 +26,102 @@ export function LineChart({ data, series, height = 190 }) {
     return [x, y];
   };
 
+  const activeRow = active === null ? null : data[active];
+  const activeX = active === null ? 0 : pad + active * stepX;
+  // Keep the card inside the chart: flip it to the left of the point on the right half.
+  const cardLeft = `${(activeX / width) * 100}%`;
+  const flip = activeX > width / 2;
+
   return (
     <div className="chart-wrap">
-      <svg viewBox={`0 0 ${width} ${height}`} className="chart" role="img">
-        {[0, 0.25, 0.5, 0.75, 1].map((tick) => {
-          const y = height - pad + 8 - tick * innerH;
-          return (
-            <g key={tick}>
-              <line x1={pad} x2={width - pad} y1={y} y2={y} stroke="rgba(255,255,255,0.08)" />
-              <text x={4} y={y + 3} className="chart-axis">
-                {Math.round(max * tick)}
+      <div className="chart-stage" onMouseLeave={() => setActive(null)}>
+        <svg viewBox={`0 0 ${width} ${height}`} className="chart" role="img">
+          {[0, 0.25, 0.5, 0.75, 1].map((tick) => {
+            const y = height - pad + 8 - tick * innerH;
+            return (
+              <g key={tick}>
+                <line x1={pad} x2={width - pad} y1={y} y2={y} stroke="rgba(255,255,255,0.08)" />
+                <text x={4} y={y + 3} className="chart-axis">
+                  {Math.round(max * tick)}
+                </text>
+              </g>
+            );
+          })}
+          {activeRow && (
+            <line
+              x1={activeX}
+              x2={activeX}
+              y1={height - pad + 8 - innerH}
+              y2={height - pad + 8}
+              stroke="rgba(255,255,255,0.25)"
+              strokeDasharray="3 3"
+            />
+          )}
+          {series.map((s, si) => {
+            const points = data.map((row, i) => point(row, i, s.key));
+            const path = points.map(([x, y]) => `${x},${y}`).join(' ');
+            const color = s.color || COLORS[si];
+            return (
+              <g key={s.key}>
+                <polyline
+                  points={path}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth="2.5"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+                {points.map(([x, y], i) => (
+                  <circle
+                    key={i}
+                    cx={x}
+                    cy={y}
+                    r={i === active ? 5 : 2.5}
+                    fill={color}
+                    stroke={i === active ? '#0a1020' : 'none'}
+                    strokeWidth="2"
+                  />
+                ))}
+              </g>
+            );
+          })}
+          {data.map((row, i) => {
+            if (i % Math.ceil(data.length / 7) !== 0) return null;
+            return (
+              <text key={row.day} x={pad + i * stepX} y={height - 6} textAnchor="middle" className="chart-axis">
+                {row.day?.slice(5)}
               </text>
-            </g>
-          );
-        })}
-        {series.map((s, si) => {
-          const points = data.map((row, i) => point(row, i, s.key));
-          const path = points.map(([x, y]) => `${x},${y}`).join(' ');
-          return (
-            <g key={s.key}>
-              <polyline
-                points={path}
-                fill="none"
-                stroke={s.color || COLORS[si]}
-                strokeWidth="2.5"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-              {points.map(([x, y], i) => (
-                <circle key={i} cx={x} cy={y} r="2.5" fill={s.color || COLORS[si]} />
-              ))}
-            </g>
-          );
-        })}
-        {data.map((row, i) => {
-          if (i % Math.ceil(data.length / 7) !== 0) return null;
-          return (
-            <text key={row.day} x={pad + i * stepX} y={height - 6} textAnchor="middle" className="chart-axis">
-              {row.day?.slice(5)}
-            </text>
-          );
-        })}
-      </svg>
+            );
+          })}
+          {/* Invisible hit areas, one per day, so hovering (or tapping) anywhere in the column works. */}
+          {data.map((row, i) => (
+            <rect
+              key={`hit-${row.day ?? i}`}
+              x={pad + i * stepX - stepX / 2}
+              y={0}
+              width={stepX}
+              height={height}
+              fill="transparent"
+              onMouseEnter={() => setActive(i)}
+              onClick={() => setActive(i)}
+            />
+          ))}
+        </svg>
+        {activeRow && (
+          <div className={`chart-tip${flip ? ' flip' : ''}`} style={{ left: cardLeft }}>
+            <div className="chart-tip-day">{activeRow.day}</div>
+            {series.map((s, si) => (
+              <div key={s.key} className="chart-tip-row">
+                <i style={{ background: s.color || COLORS[si] }} />
+                <span>{s.label}</span>
+                <strong>
+                  {formatExact(activeRow[s.key])} {unit}
+                </strong>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       <div className="chart-legend">
         {series.map((s, i) => (
           <span key={s.key}>

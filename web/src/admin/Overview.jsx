@@ -30,8 +30,19 @@ export default function Overview({ token, onNavigate }) {
 
   useEffect(() => {
     load();
-    const interval = setInterval(load, 30000);
-    return () => clearInterval(interval);
+    // Analytics are heavy on the database: refresh slowly, and never while the
+    // tab is hidden (a forgotten admin tab used to poll all day).
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') load();
+    }, 120000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 

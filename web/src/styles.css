@@ -2093,6 +2093,49 @@ textarea {
   display: grid;
   gap: 8px;
 }
+.chart-stage {
+  position: relative;
+}
+.chart-tip {
+  position: absolute;
+  top: 4px;
+  transform: translateX(12px);
+  pointer-events: none;
+  min-width: 150px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--panel-3);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  font-size: 11px;
+  color: var(--text);
+  display: grid;
+  gap: 4px;
+  z-index: 2;
+  white-space: nowrap;
+}
+.chart-tip.flip {
+  transform: translateX(calc(-100% - 12px));
+}
+.chart-tip-day {
+  color: var(--muted);
+  font-size: 10px;
+}
+.chart-tip-row {
+  display: grid;
+  grid-template-columns: 9px 1fr auto;
+  align-items: center;
+  gap: 6px;
+}
+.chart-tip-row i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  display: inline-block;
+}
+.chart-tip-row strong {
+  font-variant-numeric: tabular-nums;
+}
 .chart-legend {
   display: flex;
   gap: 14px;

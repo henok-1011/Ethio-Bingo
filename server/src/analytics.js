@@ -24,16 +24,75 @@ export function phoneStatusWhere(status) {
   return null;
 }
 
+// The overview is polled by every open admin tab. Computing it costs a few dozen
+// aggregate queries, so a short cache keeps several tabs (or a tab left open
+// all day) from multiplying database egress.
+const OVERVIEW_CACHE_MS = Math.max(0, Number(process.env.OVERVIEW_CACHE_MS || 60_000));
+let overviewCache = { at: 0, value: null, pending: null };
+
 export async function adminOverview() {
-  const since = daysAgo(13);
+  const now = Date.now();
+  if (overviewCache.value && now - overviewCache.at < OVERVIEW_CACHE_MS) return overviewCache.value;
+  if (overviewCache.pending) return overviewCache.pending;
+  overviewCache.pending = computeAdminOverview()
+    .then((value) => {
+      overviewCache = { at: Date.now(), value, pending: null };
+      return value;
+    })
+    .catch((err) => {
+      overviewCache.pending = null;
+      throw err;
+    });
+  return overviewCache.pending;
+}
+
+/**
+ * Per-day totals for the last 14 days. Each day is a small GROUP BY in the
+ * database (a handful of rows back) instead of downloading every transaction
+ * and game row and summing them in Node, which is what burned network transfer.
+ */
+async function dailySeries() {
+  // Buckets are UTC days, matching dayKey() which labels by the ISO (UTC) date.
+  // The 14 day labels come from dayKey(daysAgo(i)), as before.
+  const ranges = [];
+  for (let i = 13; i >= 0; i -= 1) {
+    const day = dayKey(daysAgo(i));
+    const start = new Date(`${day}T00:00:00.000Z`);
+    const end = new Date(start.getTime() + 86_400_000);
+    ranges.push({ day, createdAt: { gte: start, lt: end } });
+  }
+  return Promise.all(
+    ranges.map(async ({ day, createdAt }) => {
+      const [byType, rounds] = await Promise.all([
+        prisma.transaction.groupBy({
+          by: ['type'],
+          where: { createdAt, status: 'completed', type: { in: ['deposit', 'withdrawal', 'stake', 'win'] } },
+          _sum: { amount: true },
+        }),
+        prisma.game.count({ where: { createdAt } }),
+      ]);
+      const amount = (type) => byType.find((row) => row.type === type)?._sum.amount || 0;
+      return {
+        day,
+        rounds,
+        deposit: amount('deposit'),
+        withdrawal: amount('withdrawal'),
+        stake: amount('stake'),
+        win: amount('win'),
+      };
+    }),
+  );
+}
+
+async function computeAdminOverview() {
   const weekAgo = daysAgo(6);
   const monthAgo = daysAgo(29);
 
   const [
-    transactions,
-    games,
+    daily,
     allTimeTotals,
-    agentTx,
+    agentTxByType,
+    agentPositiveAgg,
     usersCount,
     newUsers,
     missingPhones,
@@ -42,14 +101,21 @@ export async function adminOverview() {
     pendingDeposits,
     pendingAgents,
   ] = await Promise.all([
-      prisma.transaction.findMany({ where: { createdAt: { gte: since }, status: 'completed' } }),
-      prisma.game.findMany({ where: { createdAt: { gte: since } } }),
+      dailySeries(),
       prisma.transaction.groupBy({
         by: ['type'],
         where: { status: 'completed' },
         _sum: { amount: true },
       }),
-      prisma.agentTransaction.findMany({ where: { status: 'completed' } }),
+      prisma.agentTransaction.groupBy({
+        by: ['type'],
+        where: { status: 'completed' },
+        _sum: { amount: true },
+      }),
+      prisma.agentTransaction.aggregate({
+        where: { status: 'completed', amount: { gt: 0 } },
+        _sum: { amount: true },
+      }),
       prisma.user.count(),
       prisma.user.count({ where: { createdAt: { gte: weekAgo } } }),
       prisma.user.count({ where: phoneStatusWhere('missing') }),
@@ -59,14 +125,16 @@ export async function adminOverview() {
       prisma.agent.count({ where: { activityBonusPaid: true } }),
     ]);
 
-  const sum = (rows, type) =>
-    rows.filter((t) => t.type === type).reduce((acc, t) => acc + t.amount, 0);
   const totalByType = (type) =>
     allTimeTotals.find((row) => row.type === type)?._sum.amount || 0;
+  const agentTotalByType = (type) =>
+    agentTxByType.find((row) => row.type === type)?._sum.amount || 0;
 
-  const allGames = await prisma.game.findMany({
+  const endedGames = await prisma.game.aggregate({
     where: { status: 'ENDED' },
-    select: { stake: true, platformFee: true, prizePool: true, createdAt: true },
+    _count: { _all: true },
+    _sum: { platformFee: true },
+    _avg: { stake: true, prizePool: true },
   });
   const winAgg = await prisma.transaction.aggregate({
     where: { type: 'win', status: 'completed' },
@@ -87,16 +155,11 @@ export async function adminOverview() {
     where: { userId: { not: null }, joinedAt: { gte: monthAgo } },
   });
 
-  const cardCommissions = agentTx
-    .filter((t) => t.type === 'card_purchase_commission')
-    .reduce((acc, t) => acc + t.amount, 0);
-  const agentPayouts = agentTx
-    .filter((t) => t.amount > 0)
-    .reduce((acc, t) => acc + t.amount, 0);
-  const referralBonuses = agentTx
-    .filter((t) => ['deposit_bonus', 'activity_bonus', 'gameplay_commission'].includes(t.type))
-    .reduce((acc, t) => acc + t.amount, 0);
-  const platformFees = allGames.reduce((acc, g) => acc + g.platformFee, 0);
+  const cardCommissions = agentTotalByType('card_purchase_commission');
+  const agentPayouts = agentPositiveAgg._sum.amount || 0;
+  const referralBonuses = ['deposit_bonus', 'activity_bonus', 'gameplay_commission']
+    .reduce((acc, type) => acc + agentTotalByType(type), 0);
+  const platformFees = endedGames._sum.platformFee || 0;
   const playBonuses = totalByType('bonus');
 
   // Cash reconciliation: only real money movement counts. Verified deposits
@@ -182,33 +245,22 @@ export async function adminOverview() {
     liabilities.pendingPlayerWithdrawals +
     liabilities.pendingAgentWithdrawals;
 
-  const days = [];
-  for (let i = 13; i >= 0; i -= 1) days.push(dayKey(daysAgo(i)));
-
-  const series = days.map((day) => {
-    const dayTx = transactions.filter((t) => dayKey(t.createdAt) === day);
-    const dayGames = games.filter((g) => dayKey(g.createdAt) === day);
-    return {
-      day,
-      deposits: sum(dayTx, 'deposit') / 100,
-      withdrawals: sum(dayTx, 'withdrawal') / 100,
-      rounds: dayGames.length,
-      winPayouts: sum(dayTx, 'win') / 100,
-      gmv: sum(dayTx, 'stake') / 100,
-    };
-  });
+  const series = daily.map((d) => ({
+    day: d.day,
+    deposits: d.deposit / 100,
+    withdrawals: d.withdrawal / 100,
+    rounds: d.rounds,
+    winPayouts: d.win / 100,
+    gmv: d.stake / 100,
+  }));
 
   const countsByType = ['deposit', 'withdrawal', 'stake', 'win'].map((type) => ({
     label: type,
-    value: transactions.filter((t) => t.type === type).reduce((acc, t) => acc + t.amount, 0) / 100,
+    value: daily.reduce((acc, d) => acc + d[type], 0) / 100,
   }));
 
-  const avgStake = allGames.length
-    ? allGames.reduce((acc, g) => acc + g.stake, 0) / allGames.length / 100
-    : 0;
-  const avgPrize = allGames.length
-    ? allGames.reduce((acc, g) => acc + g.prizePool, 0) / allGames.length / 100
-    : 0;
+  const avgStake = (endedGames._avg.stake || 0) / 100;
+  const avgPrize = (endedGames._avg.prizePool || 0) / 100;
 
   const roundsWithPlayers = await prisma.game.findMany({
     where: { status: 'ENDED' },
@@ -243,7 +295,7 @@ export async function adminOverview() {
       monthly: activeMonthly.length,
     },
     gameStats: {
-      rounds: allGames.length,
+      rounds: endedGames._count._all,
       avgStake,
       avgPrize,
       avgPlayers,
