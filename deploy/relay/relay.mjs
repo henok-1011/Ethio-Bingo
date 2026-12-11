@@ -77,9 +77,9 @@ async function main() {
   let failures = 0;
   for (;;) {
     try {
-      const res = await fetch(`${SERVER}/api/relay/next?wait=25000`, {
+      const res = await fetch(`${SERVER}/api/relay/next?wait=55000`, {
         headers: { 'x-relay-key': KEY },
-        signal: AbortSignal.timeout(40_000),
+        signal: AbortSignal.timeout(75_000),
       });
       if (res.status === 401) {
         log('the server rejected RELAY_KEY; check it matches the server. Retrying in 60s.');

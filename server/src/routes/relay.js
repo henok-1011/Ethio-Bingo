@@ -14,7 +14,7 @@ router.use((req, res, next) => {
   return next();
 });
 
-// Long-poll: answers with the next receipt link, or 204 after ~25s without one.
+// Long-poll: answers with the next receipt link, or 204 after ~55s without one.
 router.get(
   '/next',
   asyncHandler(async (req, res) => {
@@ -22,7 +22,7 @@ router.get(
     req.on('close', () => {
       gone = true;
     });
-    const job = await takeNextJob(Number(req.query.wait) || 25_000);
+    const job = await takeNextJob(Number(req.query.wait) || 55_000);
     if (!job) return res.status(204).end();
     if (gone) return undefined; // the job times out and the deposit is re-checked
     return res.json(job);

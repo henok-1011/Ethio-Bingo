@@ -11,11 +11,11 @@ import crypto from 'node:crypto';
  * and a lost job simply times out and the deposit is re-checked later.
  */
 
-const ONLINE_WINDOW_MS = 45_000; // a poll is at most ~25s apart
-const OFFLINE_ALERT_MS = Number(process.env.RELAY_OFFLINE_ALERT_MS || 120_000);
+const ONLINE_WINDOW_MS = 120_000; // the phone checks in about once a minute
+const OFFLINE_ALERT_MS = Number(process.env.RELAY_OFFLINE_ALERT_MS || 180_000);
 const NEVER_CONNECTED_ALERT_MS = 5 * 60_000;
 const DEFAULT_JOB_TIMEOUT_MS = 35_000;
-const MAX_WAIT_MS = 25_000;
+const MAX_WAIT_MS = 55_000; // one long-poll ≈ one request a minute; jobs are still handed out instantly
 const ALLOWED_HOST = 'transactioninfo.ethiotelecom.et';
 
 const jobs = new Map(); // id -> job
