@@ -28,6 +28,8 @@ import {
 import { setSetting } from '../settings.js';
 import { broadcastTelegram, requestPhoneFromUser, sendPlayBonusMessages } from '../telegram.js';
 import { broadcast } from '../realtime.js';
+import { relayStatus } from '../relay.js';
+import { CHAT_ID_RE, TG_USERNAME_RE } from '../alerts.js';
 import { agentCardCommissionSantim, uniqueReferralCode } from '../agents.js';
 import { referralLinkFor } from './auth.js';
 import { VOICE_DIR } from '../paths.js';
@@ -296,6 +298,11 @@ router.post(
     const override = req.body?.amount ? money(req.body.amount) : null;
     res.json(await approveDeposit(Number(req.params.id), req.staff.sid, override));
   }),
+);
+
+router.get(
+  '/relay/status',
+  asyncHandler(async (_req, res) => res.json(relayStatus())),
 );
 
 router.get(
@@ -675,6 +682,21 @@ router.put(
     }
     if (body.receiptAllowed !== undefined) patch.receiptAllowed = body.receiptAllowed ? '1' : '0';
     if (body.smsAllowed !== undefined) patch.smsAllowed = body.smsAllowed ? '1' : '0';
+    if (body.alertChatIds !== undefined) {
+      const ids = String(body.alertChatIds || '')
+        .split(/[\s,;]+/)
+        .filter(Boolean);
+      if (ids.some((id) => !CHAT_ID_RE.test(id) && !TG_USERNAME_RE.test(id))) {
+        throw new AppError('Alerts: use Telegram chat IDs (send /myid to the bot) or @usernames.');
+      }
+      if (ids.length > 10) throw new AppError('At most 10 alert chat IDs.');
+      patch.alertChatIds = ids.join(',');
+    }
+    if (body.depositMaxAgeHours !== undefined) {
+      patch.depositMaxAgeHours = String(Math.round(parsePositive(body.depositMaxAgeHours, 'receipt age', { min: 1, max: 720 })));
+    }
+    if (body.depositPayerCheck !== undefined) patch.depositPayerCheck = body.depositPayerCheck ? '1' : '0';
+    if (body.depositRequirePhone !== undefined) patch.depositRequirePhone = body.depositRequirePhone ? '1' : '0';
     const updated = await updateSettings(patch, req.staff.sid);
     res.json(updated);
   }),

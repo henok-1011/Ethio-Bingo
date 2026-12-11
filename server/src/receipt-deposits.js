@@ -2,7 +2,14 @@ import { prisma } from './db.js';
 import { getSettings } from './settings.js';
 import { AppError } from './util.js';
 import { emitToUser } from './realtime.js';
-import { hashReceiptLink, verifyReceiptLink } from './receipts.js';
+import { classifyReceiptLink, extractReceiptLink, hashReceiptLink, verifyReceiptLink } from './receipts.js';
+import { relayConfigured, relayOnline } from './relay.js';
+import { depositReviewAlert } from './alerts.js';
+import { sendTelegramText } from './telegram.js';
+
+// While the relay phone is offline, Telebirr re-checks wait for it instead of
+// using up their attempts; after this long they go to manual review anyway.
+const RELAY_WAIT_MAX_MS = Number(process.env.RELAY_WAIT_MAX_MS || 6 * 3_600_000);
 
 const RETRY_MAX = Math.max(1, Number(process.env.RECEIPT_RETRY_MAX || 5));
 const RETRY_BASE_MS = Math.max(5000, Number(process.env.RECEIPT_RETRY_BASE_MS || 60_000));
@@ -31,17 +38,73 @@ function receiptSnapshot(parsed) {
     amountSantim: parsed.amountSantim,
     currency: parsed.currency,
     status: parsed.status,
+    invoiceNo: parsed.invoiceNo || null,
+    totalPaidSantim: parsed.totalPaidSantim || null,
+    serviceFeeSantim: parsed.serviceFeeSantim || null,
     payerName: parsed.payerName,
+    payerPhone: parsed.payerPhone || null,
+    payerAccountType: parsed.payerAccountType || null,
     receiverName: parsed.receiverName,
     receiverAccount: parsed.receiverAccount,
     paidAt: parsed.paidAt,
+    paidAtIso: parsed.paidAtIso || null,
   }).slice(0, 4000);
+}
+
+/** Payer numbers from this player's approved deposits (learned trust). */
+async function knownPayersFor(userId) {
+  const rows = await prisma.deposit.findMany({
+    where: { userId, status: 'VERIFIED', receiptData: { not: null } },
+    select: { receiptData: true },
+    orderBy: { id: 'desc' },
+    take: 100,
+  });
+  const payers = new Set();
+  for (const row of rows) {
+    try {
+      const phone = JSON.parse(row.receiptData)?.payerPhone;
+      if (phone) payers.add(phone);
+    } catch {
+      // old snapshot without JSON: ignore
+    }
+  }
+  return [...payers];
+}
+
+function alertReview(deposit, user, parsed, reason) {
+  depositReviewAlert(deposit, user, parsed, reason).catch((err) =>
+    console.error('[deposits] review alert failed', err.message),
+  );
+}
+
+function tellPlayer(user, text) {
+  if (!user?.telegramId) return;
+  sendTelegramText(user.telegramId, text).catch(() => {});
 }
 
 export async function verifyReceiptDeposit(user, rawInput) {
   if (user.isBanned) throw new AppError('This account is suspended.', 403);
 
-  const verification = await verifyReceiptLink(rawInput);
+  // Refuse an already-submitted Telebirr transaction before opening the receipt.
+  const target = classifyReceiptLink(extractReceiptLink(rawInput));
+  if (target.kind === 'telebirr') {
+    // Older deposits were stored under a link fingerprint; match those by link too.
+    const seen = await prisma.deposit.findFirst({
+      where: {
+        OR: [
+          { txRef: target.reference },
+          { receiptUrl: { contains: target.reference } },
+          { providerRef: target.reference },
+        ],
+      },
+      select: { id: true },
+    });
+    if (seen) throw new AppError('This transaction has already been submitted.', 409);
+  }
+
+  const submittedAt = new Date();
+  const knownPayers = await knownPayersFor(user.id);
+  const verification = await verifyReceiptLink(rawInput, { user, submittedAt, knownPayers });
   const parsed = verification.parsed;
   const settings = getSettings();
   const maxAutoVerify = Number(settings.maxAutoVerify) || 0;
@@ -52,8 +115,14 @@ export async function verifyReceiptDeposit(user, rawInput) {
   // Use the provider's transaction reference when we could read the receipt.
   // Otherwise fall back to a hash of the link: links like CBE PDF receipts have
   // no readable reference, and the same link must never be submitted twice.
+  // Telebirr: always the transaction number from the link (the checks require
+  // the receipt to show the same number), even when the receipt could not be
+  // read yet. A deposit saved under a link fingerprint could be claimed again
+  // with the bare transaction number.
   const reference = String(
-    parsed?.reference || hashReceiptLink(verification.receiptUrl || rawInput),
+    (target.kind === 'telebirr' ? target.reference : null) ||
+      parsed?.reference ||
+      hashReceiptLink(verification.receiptUrl || rawInput),
   ).slice(0, 100);
   const txRef = reference;
 
@@ -120,15 +189,20 @@ export async function verifyReceiptDeposit(user, rawInput) {
   }
 
   if (needsReview) {
+    // A definitive failure goes straight to the admins. A transient one (relay
+    // busy, receipt page slow) is re-checked first and alerted only if that fails.
+    if (!retryable) alertReview(deposit, user, parsed, reason);
     return {
       status: 'pending_review',
       depositId: deposit.id,
       provider: verification.provider,
       txRef,
       amount,
-      message: reason
-        ? `We could not verify this receipt automatically (${reason}). It was sent to admin review.`
-        : 'Your payment was submitted for manual review.',
+      message: retryable
+        ? 'We are still checking this receipt. Your balance will update automatically in a few minutes.'
+        : reason
+          ? `We could not verify this receipt automatically (${reason}). It was sent to admin review.`
+          : 'Your payment was submitted for manual review.',
     };
   }
 
@@ -172,13 +246,34 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
   const result = { checked: 0, credited: 0, rescheduled: 0, exhausted: 0 };
 
   for (const deposit of pending) {
+    const user = await prisma.user.findUnique({ where: { id: deposit.userId } });
+
+    // Telebirr pages need the relay phone. While it is offline, wait for it
+    // rather than burning attempts, up to RELAY_WAIT_MAX_MS.
+    if (!fetchImpl && deposit.provider === 'telebirr' && relayConfigured() && !relayOnline()) {
+      if (now.getTime() - new Date(deposit.createdAt).getTime() < RELAY_WAIT_MAX_MS) {
+        await prisma.deposit.update({
+          where: { id: deposit.id },
+          data: {
+            nextCheckAt: new Date(now.getTime() + 60_000),
+            reviewNote: 'Waiting for the receipt relay phone to come back online.',
+          },
+        });
+        result.rescheduled += 1;
+        continue;
+      }
+    }
+
     result.checked += 1;
     let verification;
     try {
-      verification = await verifyReceiptLink(
-        deposit.receiptUrl,
-        fetchImpl ? { fetchImpl } : {},
-      );
+      verification = await verifyReceiptLink(deposit.receiptUrl, {
+        ...(fetchImpl ? { fetchImpl } : {}),
+        user: user || undefined,
+        knownPayers: user ? await knownPayersFor(user.id) : [],
+        submittedAt: deposit.createdAt,
+        relayTimeoutMs: 60_000,
+      });
     } catch (err) {
       // Invalid/blocked links can never succeed on a re-check.
       await prisma.deposit.update({
@@ -189,6 +284,7 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
           reviewNote: `${deposit.reviewNote || 'Receipt could not be read.'} (${err.message})`,
         },
       });
+      alertReview(deposit, user, null, err.message);
       result.exhausted += 1;
       continue;
     }
@@ -204,15 +300,16 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
 
     if (!canCredit) {
       const attempts = deposit.retryCount + 1;
+      const overLimit = !verification.needsReview && amount > maxAutoVerify;
       // A definitive answer (wrong account, wrong currency) cannot improve on a
       // re-check, so stop retrying and hand it straight to manual review.
       const schedule =
-        verification.retryable === false
+        overLimit || verification.retryable === false
           ? { retry: false, delayMs: 0 }
           : retrySchedule({ attempts, maxRetries: RETRY_MAX, baseDelayMs: RETRY_BASE_MS });
-      const note =
-        verification.reason ||
-        `Automatic re-check could not verify this receipt (attempt ${attempts}).`;
+      const note = overLimit
+        ? `Amount ${amount / 100} ETB exceeds the auto-verify limit (${maxAutoVerify / 100} ETB).`
+        : verification.reason || `Automatic re-check could not verify this receipt (attempt ${attempts}).`;
 
       await prisma.deposit.update({
         where: { id: deposit.id },
@@ -229,8 +326,12 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
               reviewNote: `${note} Automatic re-check failed after ${attempts} attempts; review manually.`,
             },
       });
-      if (schedule.retry) result.rescheduled += 1;
-      else result.exhausted += 1;
+      if (schedule.retry) {
+        result.rescheduled += 1;
+      } else {
+        result.exhausted += 1;
+        alertReview(deposit, user, parsed, note);
+      }
       continue;
     }
 
@@ -269,11 +370,15 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
     if (!credited) continue;
     result.credited += 1;
 
-    const user = await prisma.user.findUnique({
+    const fresh = await prisma.user.findUnique({
       where: { id: deposit.userId },
       select: { balance: true },
     });
-    emitToUser(deposit.userId, 'balance', { balance: user?.balance ?? 0 });
+    emitToUser(deposit.userId, 'balance', { balance: fresh?.balance ?? 0 });
+    tellPlayer(
+      user,
+      `✅ ${amount / 100} ETB ተቀማጭዎ ተረጋግጧል።\n✅ Your ${amount / 100} ETB deposit is confirmed and added to your balance.`,
+    );
   }
 
   return result;

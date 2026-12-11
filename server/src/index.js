@@ -19,6 +19,9 @@ import authRouter from './routes/auth.js';
 import playerRouter from './routes/player.js';
 import adminRouter from './routes/admin.js';
 import agentRouter from './routes/agent.js';
+import relayRouter from './routes/relay.js';
+import { relayConfigured, startRelayMonitor } from './relay.js';
+import { sendAdminAlert } from './alerts.js';
 
 const PORT = Number(process.env.PORT || 4000);
 const corsOrigins = String(process.env.CORS_ORIGIN || '')
@@ -73,6 +76,8 @@ app.get(
 app.use('/api/auth', authRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/agent', agentRouter);
+// Before the player router, which requires a player login for everything under /api.
+app.use('/api/relay', relayRouter);
 app.use('/api', playerRouter);
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Endpoint not found' }));
@@ -149,6 +154,10 @@ async function main() {
   retryTimer.unref?.();
 
   startTelegramBot();
+  if (relayConfigured()) {
+    startRelayMonitor((text) => sendAdminAlert(text));
+    console.log('[relay] receipt relay enabled; waiting for the phone to connect');
+  }
 
   server.listen(PORT, () => {
     console.log(`[server] listening on http://localhost:${PORT}`);

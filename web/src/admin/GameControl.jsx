@@ -31,6 +31,10 @@ function toForm(settings) {
     maxAutoVerify: Number(settings.maxAutoVerify) / 100,
     agentMinWithdraw: Number(settings.agentMinWithdraw) / 100,
     agentCardCommission: Number(settings.agentCardCommission) / 100,
+    alertChatIds: settings.alertChatIds || '',
+    depositMaxAgeHours: Number(settings.depositMaxAgeHours) || 24,
+    depositPayerCheck: settings.depositPayerCheck !== '0',
+    depositRequirePhone: settings.depositRequirePhone === '1',
   };
 }
 
@@ -704,6 +708,29 @@ export default function GameControl({ token }) {
                 <input type="number" min="1" value={form.maxAutoVerify} onChange={set('maxAutoVerify')} />
               </label>
             </div>
+            <div className="field-row">
+              <label className="field">
+                <span>Receipts older than (hours) go to review</span>
+                <input type="number" min="1" max="720" value={form.depositMaxAgeHours} onChange={set('depositMaxAgeHours')} />
+              </label>
+              <label className="field">
+                <span>Admin alerts: Telegram IDs or @usernames (they must have pressed Start in the bot)</span>
+                <input
+                  type="text"
+                  placeholder="123456789, @username"
+                  value={form.alertChatIds}
+                  onChange={set('alertChatIds')}
+                />
+              </label>
+            </div>
+            <label className="check">
+              <input type="checkbox" checked={form.depositPayerCheck} onChange={set('depositPayerCheck')} />
+              Payer's telebirr number must match the player's registered phone
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={form.depositRequirePhone} onChange={set('depositRequirePhone')} />
+              Send deposits from players without a registered phone to review
+            </label>
             <label className="check">
               <input type="checkbox" checked={form.autoStart} onChange={set('autoStart')} />
               Auto-start rounds continuously

@@ -3,6 +3,28 @@ import { api } from '../api.js';
 import { dt, etb } from '../format.js';
 import { useToast } from '../components/Toast.jsx';
 
+function receiptInfo(row) {
+  try {
+    return row.receiptData ? JSON.parse(row.receiptData) : null;
+  } catch {
+    return null;
+  }
+}
+
+function RelayStatus({ relay }) {
+  if (!relay) return null;
+  if (!relay.configured) {
+    return <div className="muted small">Receipt relay phone: not set up (Telebirr receipts cannot be read automatically).</div>;
+  }
+  return (
+    <div className="muted small">
+      Receipt relay phone:{' '}
+      <span className={`status-dot ${relay.online ? 'completed' : 'rejected'}`}>{relay.online ? 'online' : 'offline'}</span>
+      {relay.lastSeenAt ? ` · last seen ${relay.secondsSinceSeen}s ago` : ' · never connected since the server started'}
+    </div>
+  );
+}
+
 const TABS = [
   { id: 'player', label: 'Player withdrawals' },
   { id: 'agent', label: 'Agent withdrawals' },
@@ -16,6 +38,7 @@ export default function Withdrawals({ token }) {
   const [notes, setNotes] = useState({});
   const [depositAmounts, setDepositAmounts] = useState({});
   const [busy, setBusy] = useState(false);
+  const [relay, setRelay] = useState(null);
   const toast = useToast();
 
   async function load() {
@@ -28,6 +51,7 @@ export default function Withdrawals({ token }) {
             ? `/api/admin/agent-withdrawals?status=${queryStatus}`
             : `/api/admin/deposits?status=${queryStatus}`;
       setRows(await api(path, { token }));
+      if (tab === 'deposits') setRelay(await api('/api/admin/relay/status', { token }).catch(() => null));
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -97,6 +121,7 @@ export default function Withdrawals({ token }) {
           </div>
         </div>
 
+        {tab === 'deposits' && <RelayStatus relay={relay} />}
         <div className="table-wrap">
           <table>
             <thead>
@@ -143,6 +168,20 @@ export default function Withdrawals({ token }) {
                             {row.rawSms.slice(0, 80)}…
                           </div>
                         ) : null}
+                        {(() => {
+                          const r = receiptInfo(row);
+                          if (!r) return null;
+                          return (
+                            <div className="muted small receipt-facts">
+                              <div>From: {r.payerName || '?'} {r.payerPhone ? `(${r.payerPhone})` : ''}</div>
+                              <div>To: {r.receiverName || '?'} {r.receiverAccount ? `(${r.receiverAccount})` : ''}</div>
+                              <div>
+                                Paid: {r.paidAt || '?'} · {r.status || '?'}
+                                {r.amountSantim ? ` · ${etb(r.amountSantim)} ETB` : ''}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {row.reviewNote && <div className="muted small">{row.reviewNote}</div>}
                         {row.status === 'PENDING_REVIEW' && row.autoRetry ? (
                           <div className="muted small">

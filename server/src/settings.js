@@ -28,6 +28,10 @@ export const DEFAULT_SETTINGS = {
   announcementAt: '',
   receiptAllowed: '1', // players may verify Telebirr / CBE receipt links
   smsAllowed: '0', // legacy SMS deposit parsing, off by default
+  alertChatIds: '', // comma-separated Telegram chat IDs that get admin alerts
+  depositMaxAgeHours: '24', // receipts paid longer ago than this go to review
+  depositPayerCheck: '1', // payer telebirr number must match the player's phone
+  depositRequirePhone: '0', // 1 = players without a phone always go to review
 };
 
 let cache = { ...DEFAULT_SETTINGS };

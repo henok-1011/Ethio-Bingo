@@ -21,6 +21,30 @@ async function telegramApi(method, payload = {}) {
   return data.result;
 }
 
+/**
+ * Send a plain-text message to one chat. Returns false (without throwing) when
+ * the bot is not configured, so alerts never break the flow that raised them.
+ */
+export async function sendTelegramText(chatId, text, extra = {}) {
+  if (!BOT_TOKEN || !chatId) return false;
+  await telegramApi('sendMessage', {
+    chat_id: chatId,
+    text: String(text).slice(0, 4000),
+    disable_web_page_preview: true,
+    ...extra,
+  });
+  return true;
+}
+
+async function handleMyId(message) {
+  await telegramApi('sendMessage', {
+    chat_id: message.chat.id,
+    text:
+      `Your Telegram chat ID is: ${message.chat.id}\n\n` +
+      'Give this number to the platform owner to receive admin alerts (deposit checks, relay phone status).',
+  });
+}
+
 function miniAppUrl(startParam) {
   if (BOT_USERNAME) {
     const suffix = startParam ? `?startapp=${encodeURIComponent(startParam)}` : '';
@@ -103,6 +127,12 @@ async function registerStartUser(from, startParam) {
     });
     user = created.user;
     bonus = created.bonus;
+  } else if ((from.username || null) !== user.username || (from.first_name && from.first_name !== user.firstName)) {
+    // Keep @username current: admin alerts can be addressed by @username.
+    user = await prisma.user.update({
+      where: { id: user.id },
+      data: { username: from.username || null, firstName: from.first_name || user.firstName },
+    });
   }
   if (startParam && !user.referredByAgentId) {
     await linkReferral(user, startParam);
@@ -211,8 +241,11 @@ async function handleUpdate(update) {
     await handleContact(message);
     return;
   }
-  if (String(message.text || '').startsWith('/start')) {
+  const text = String(message.text || '');
+  if (text.startsWith('/start')) {
     await handleStart(message);
+  } else if (text.startsWith('/myid')) {
+    await handleMyId(message);
   }
 }
 

@@ -3,16 +3,12 @@ import assert from 'node:assert/strict';
 import { prisma } from '../src/db.js';
 import { retrySchedule, retryPendingReceiptDeposits } from '../src/receipt-deposits.js';
 import { setReceiptFetchForTests, verifyReceiptLink } from '../src/receipts.js';
+import { telebirrReceiptHtml } from './fixtures/telebirr.js';
 
 const RECEIPT_URL = 'https://transactioninfo.ethiotelecom.et/receipt/RETRY0TEST1';
 
 function telebirrHtml(account = '0972449537') {
-  return `
-    <table>
-      <tr><td>Transaction Status</td><td>Completed</td></tr>
-      <tr><td>Settled Amount</td><td>ETB 150.00</td></tr>
-      <tr><td>Credited party account no</td><td>${account}</td></tr>
-    </table>`;
+  return telebirrReceiptHtml({ invoiceNo: 'RETRY0TEST1', settled: '150', receiverAccount: account });
 }
 
 function htmlFetch(html) {
@@ -142,6 +138,25 @@ test('a still-unreadable receipt is rescheduled, not credited', async () => {
   } finally {
     setReceiptFetchForTests(null);
     await prisma.transaction.deleteMany({ where: { userId: user.id } });
+    await prisma.deposit.deleteMany({ where: { userId: user.id } });
+    await prisma.user.delete({ where: { id: user.id } });
+  }
+});
+
+test('a Telebirr deposit saved while unreadable still blocks the bare transaction number', async () => {
+  const { verifyReceiptDeposit } = await import('../src/receipt-deposits.js');
+  const user = await prisma.user.create({ data: { telegramId: `dup-test-${Date.now()}`, firstName: 'Dup' } });
+  const link = 'https://transactioninfo.ethiotelecom.et/receipt/DUPTEST0001';
+  try {
+    setReceiptFetchForTests(async () => {
+      throw new Error('socket hang up');
+    });
+    const first = await verifyReceiptDeposit(user, link);
+    assert.equal(first.status, 'pending_review');
+    assert.equal(first.txRef, 'DUPTEST0001');
+    await assert.rejects(verifyReceiptDeposit(user, 'DUPTEST0001'), /already been submitted/);
+  } finally {
+    setReceiptFetchForTests(null);
     await prisma.deposit.deleteMany({ where: { userId: user.id } });
     await prisma.user.delete({ where: { id: user.id } });
   }

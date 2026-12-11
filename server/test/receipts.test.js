@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractReceiptLink, classifyReceiptLink, parseAmountSantim } from '../src/receipts.js';
 import { verifyReceiptLink } from '../src/receipts.js';
+import { telebirrReceiptHtml } from './fixtures/telebirr.js';
 
 function fakeFetch(body) {
   return async (url, opts) => {
@@ -32,34 +33,21 @@ test('classifies CBE short and PDF links', () => {
 });
 
 test('parses a sample Telebirr bilingual receipt', async () => {
-  const html = `
-    <table>
-      <tr><td>የክፍያው ሁኔታ/Transaction Status</td><td>Completed</td></tr>
-      <tr><td>የተከፈለው መጠን/Settled Amount</td><td>ETB 100.00</td></tr>
-      <tr><td>የገንዘብ ተቀባይ ቴሌብር ቁ/Credited party account no</td><td>0972449537</td></tr>
-      <tr><td>የከፋይ ስም/Payer Name</td><td>Leul</td></tr>
-    </table>
-  `.replace(/\s+/g, ' ').trim();
+  const html = telebirrReceiptHtml({ settled: '100', total: '102' });
   const result = await verifyReceiptLink('https://transactioninfo.ethiotelecom.et/receipt/CHQ0FJ403O', {
     fetchImpl: fakeFetch(html),
   });
   assert.equal(result.provider, 'telebirr');
   assert.equal(result.needsReview, false);
   assert.equal(result.parsed.amountSantim, 10000);
-  assert.equal(result.parsed.receiverAccount, '0972449537');
+  assert.equal(result.parsed.receiverAccount, '2519****9537');
   assert.equal(result.parsed.ok, true);
 });
 
 test('sends a receipt paid to a different account to review', async () => {
   process.env.DEPOSIT_TELEBIRR_ACCOUNT = '0972449537';
   process.env.DEPOSIT_TELEBIRR_NAME = 'Leul';
-  const html = `
-    <table>
-      <tr><td>የክፍያው ሁኔታ/Transaction Status</td><td>Completed</td></tr>
-      <tr><td>የተከፈለው መጠን/Settled Amount</td><td>ETB 100.00</td></tr>
-      <tr><td>የገንዘብ ተቀባይ ቴሌብር ቁ/Credited party account no</td><td>0972000000000</td></tr>
-    </table>
-  `.replace(/\s+/g, ' ').trim();
+  const html = telebirrReceiptHtml({ receiverAccount: '2519****0000' });
   const result = await verifyReceiptLink(
     'https://transactioninfo.ethiotelecom.et/receipt/CHQ0FJ403O',
     { fetchImpl: fakeFetch(html) },

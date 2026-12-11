@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { AppError } from './util.js';
 import { field } from './field.js';
+import { getSettings } from './settings.js';
+import { relayConfigured, relayFetchText, relayOnline } from './relay.js';
 
 /**
  * Telebirr / CBE receipt-link verification.
@@ -29,22 +31,30 @@ const FETCH_TIMEOUT_MS = Number(process.env.RECEIPT_FETCH_TIMEOUT_MS || 12000);
 const CBE_APP_ID = process.env.CBE_APP_ID || 'd1292e42-7400-49de-a2d3-9731caa4c819';
 const CBE_APP_VERSION = process.env.CBE_APP_VERSION || '0a01980b-9859-1369-8198-59f403820000';
 
-// Read lazily so tests (and dotenv-loaded env at startup) always see the
-// current account settings.
+/**
+ * Accounts a receipt may be paid to. Each env value may list several accounts
+ * separated by commas, with names in the same order, e.g.
+ *   DEPOSIT_TELEBIRR_ACCOUNT=0911111879,0922229783
+ *   DEPOSIT_TELEBIRR_NAME=Tsion,Bereket
+ * The first one is the account shown to players. Read lazily so tests (and
+ * dotenv-loaded env at startup) always see the current values.
+ */
+function accountList(accounts, names) {
+  const a = String(accounts || '').split(',').map((v) => v.trim());
+  const n = String(names || '').split(',').map((v) => v.trim());
+  return a
+    .map((account, i) => ({ account, name: n[i] || (a.length === 1 ? n.join(' ').trim() : '') }))
+    .filter((r) => r.account || r.name);
+}
+
 function receivers() {
   return {
-    telebirr: {
-      account: process.env.DEPOSIT_TELEBIRR_ACCOUNT || '0972449537',
-      name: process.env.DEPOSIT_TELEBIRR_NAME || 'Leul',
-    },
-    cbe: {
-      account: process.env.DEPOSIT_CBE_ACCOUNT || '1000574677487',
-      name: process.env.DEPOSIT_CBE_NAME || 'SILMA',
-    },
-    cbebirr: {
-      account: process.env.DEPOSIT_CBEBIRR_ACCOUNT || '',
-      name: process.env.DEPOSIT_CBEBIRR_NAME || '',
-    },
+    telebirr: accountList(
+      process.env.DEPOSIT_TELEBIRR_ACCOUNT || '0972449537',
+      process.env.DEPOSIT_TELEBIRR_NAME || 'Leul',
+    ),
+    cbe: accountList(process.env.DEPOSIT_CBE_ACCOUNT || '1000574677487', process.env.DEPOSIT_CBE_NAME || 'SILMA'),
+    cbebirr: accountList(process.env.DEPOSIT_CBEBIRR_ACCOUNT, process.env.DEPOSIT_CBEBIRR_NAME),
   };
 }
 
@@ -56,12 +66,9 @@ function receivers() {
  */
 export function getDepositAccounts() {
   const publicAccount = (accountKey, nameKey) => {
-    const account = String(process.env[accountKey] || '').trim();
-    if (!account) return null;
-    return {
-      account,
-      name: String(process.env[nameKey] || '').trim() || null,
-    };
+    const first = accountList(process.env[accountKey], process.env[nameKey])[0];
+    if (!first?.account) return null;
+    return { account: first.account, name: first.name || null };
   };
 
   return {
@@ -78,9 +85,11 @@ export class ReceiptError extends AppError {
 }
 
 let fetchImplementation = (...args) => fetch(...args);
+let fetchOverridden = false;
 
 export function setReceiptFetchForTests(fn) {
   fetchImplementation = fn || ((...args) => fetch(...args));
+  fetchOverridden = Boolean(fn);
 }
 
 function cleanUrl(value) {
@@ -245,38 +254,111 @@ function statusIsSuccess(status) {
   return /(complete|completed|success|successful|paid|approved)/i.test(status);
 }
 
+/**
+ * Split an HTML page into table rows of plain-text cells. Rows are cut at each
+ * <tr>, so nested layout tables do not swallow the rows inside them, and HTML
+ * comments (Telebirr ships commented-out rows) are dropped first.
+ */
+function tableRows(html) {
+  const clean = String(html)
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ');
+  return clean
+    .split(/<tr\b[^>]*>/i)
+    .slice(1)
+    // Cells are cut at each opening <td>: Telebirr's page leaves some cells
+    // unclosed (the "transaction status" label), so closing tags can't be trusted.
+    .map((segment) =>
+      segment
+        .split(/<t[dh]\b[^>]*>/i)
+        .slice(1)
+        .map((cell) => decodeEntities(cell.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()),
+    )
+    .filter((cells) => cells.length);
+}
+
+// Telebirr labels are bilingual ("የከፋይ ስም/Payer Name"); match the English part.
+const TELEBIRR_LABELS = {
+  payerName: /payer name/i,
+  payerPhone: /payer telebirr no/i,
+  payerAccountType: /payer account type/i,
+  receiverName: /credited party name/i,
+  receiverAccount: /credited party (account no|telebirr no)/i,
+  status: /transaction status/i,
+  invoiceNo: /invoice no|receipt no|transaction no/i,
+  paidAt: /payment date|transaction date/i,
+  settledAmount: /settled amount/i,
+  totalPaid: /total paid amount/i,
+  serviceFee: /service fee\s*$/i,
+};
+
+function labelOf(cell) {
+  if (!cell || cell.length > 80) return null;
+  for (const [key, re] of Object.entries(TELEBIRR_LABELS)) if (re.test(cell)) return key;
+  return null;
+}
+
+/**
+ * Read the labelled fields of a Telebirr receipt. Two layouts occur on the
+ * same page: "label | value" rows, and a header row (Invoice No. | Payment
+ * date | Settled Amount) whose values sit in the row below, column by column.
+ */
+function telebirrFields(html) {
+  const rows = tableRows(html);
+  const out = {};
+  rows.forEach((cells, r) => {
+    const labels = cells.map(labelOf);
+    const isHeaderRow = labels.filter(Boolean).length >= 2;
+    labels.forEach((key, i) => {
+      if (!key || out[key]) return;
+      const value = isHeaderRow ? rows[r + 1]?.[i] : cells[i + 1];
+      if (value && !labelOf(value)) out[key] = value;
+    });
+  });
+  return out;
+}
+
+/**
+ * Telebirr prints receipt times as "DD-MM-YYYY HH:mm:ss" in Addis Ababa time
+ * (UTC+3). Returns a Date, or null when the value cannot be read.
+ */
+export function parseReceiptDate(value) {
+  const text = String(value || '').trim();
+  let m = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  let parts;
+  if (m) parts = { d: +m[1], mo: +m[2], y: +m[3], h: +m[4], mi: +m[5], s: +(m[6] || 0) };
+  m = !parts && text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (m) parts = { y: +m[1], mo: +m[2], d: +m[3], h: +m[4], mi: +m[5], s: +(m[6] || 0) };
+  if (!parts || parts.mo < 1 || parts.mo > 12 || parts.d < 1 || parts.d > 31 || parts.h > 23) return null;
+  const date = new Date(Date.UTC(parts.y, parts.mo - 1, parts.d, parts.h - 3, parts.mi, parts.s));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 export function parseTelebirrReceipt(html, reference) {
-  const text = htmlToText(html);
-  const receiptNo = field(text, ['Receipt No', 'Receipt Number', 'Transaction No']);
-  const status = field(text, ['Transaction Status', 'transaction status', 'Status']);
-  const amountRaw = field(text, ['Settled Amount', 'Total Paid Amount', 'Paid Amount', 'Amount']);
-  const amountSantim = parseAmountSantim(amountRaw);
-  const receiverName = field(text, [
-    'Credited Party name',
-    'Credited Party Name',
-    'Credited party name',
-  ]);
-  const receiverAccount = field(text, [
-    'Credited party account no',
-    'Credited Party account no',
-    'Credited party Telebirr No',
-    'Credited Party Account',
-  ]);
-  const payerName = field(text, ['Payer Name', 'Payer name']);
-  const paidAt = field(text, ['Payment date', 'Payment Date', 'Transaction Date']);
+  const f = telebirrFields(html);
+  const amountSantim = parseAmountSantim(f.settledAmount || f.totalPaid);
+  const paidAtDate = parseReceiptDate(f.paidAt);
+  const invoiceNo = f.invoiceNo ? f.invoiceNo.toUpperCase() : null;
 
   return {
     provider: 'telebirr',
-    reference: String(reference || receiptNo || '').toUpperCase(),
-    receiptNo: receiptNo || reference || null,
+    reference: String(invoiceNo || reference || '').toUpperCase(),
+    receiptNo: invoiceNo || reference || null,
+    invoiceNo,
     amountSantim,
+    totalPaidSantim: parseAmountSantim(f.totalPaid),
+    serviceFeeSantim: parseAmountSantim(f.serviceFee),
     currency: 'ETB',
-    status: status || 'Unknown',
-    ok: statusIsSuccess(status) && amountSantim > 0,
-    payerName,
-    receiverName,
-    receiverAccount,
-    paidAt,
+    status: f.status || 'Unknown',
+    ok: statusIsSuccess(f.status) && amountSantim > 0,
+    payerName: f.payerName || null,
+    payerPhone: f.payerPhone || null,
+    payerAccountType: f.payerAccountType || null,
+    receiverName: f.receiverName || null,
+    receiverAccount: f.receiverAccount || null,
+    paidAt: f.paidAt || null,
+    paidAtIso: paidAtDate ? paidAtDate.toISOString() : null,
     receiptUrl: null,
   };
 }
@@ -367,20 +449,114 @@ function nameMatches(receiptName, expectedName) {
   return a.includes(b) || b.includes(a);
 }
 
+/**
+ * The receiver must be positively confirmed: every detail the receipt shows
+ * (account, name) has to match the platform account, and at least one must be
+ * readable. A receipt whose receiver cannot be read is never credited.
+ */
 function receiverVerdict(receipt) {
-  const expected = receivers()[receipt.provider];
-  if (!expected) return { ok: true };
-  const accountMatch = accountMatches(receipt.receiverAccount, expected.account);
-  if (accountMatch === false) {
-    return { ok: false, reason: 'This receipt was not paid to the platform account.' };
+  const expected = receivers()[receipt.provider] || [];
+  if (!expected.length) {
+    return { ok: false, reason: 'No platform account is configured for this payment method.' };
   }
-  if (accountMatch === true) return { ok: true };
+  const shown = [receipt.receiverName, receipt.receiverAccount].filter(Boolean).join(', ') || 'unreadable';
+  let mismatch = false;
+  for (const account of expected) {
+    const accountMatch = accountMatches(receipt.receiverAccount, account.account);
+    const nameMatch = nameMatches(receipt.receiverName, account.name);
+    if (accountMatch === false || nameMatch === false) {
+      mismatch = true;
+      continue;
+    }
+    if (accountMatch === true || nameMatch === true) return { ok: true };
+  }
+  if (mismatch) return { ok: false, reason: `Paid to a different receiver (receipt shows: ${shown}).` };
+  // Nothing readable usually means the page did not load fully: re-check.
+  return { ok: false, reason: `Could not confirm the receiver (receipt shows: ${shown}).`, retryable: true };
+}
 
-  const nameMatch = nameMatches(receipt.receiverName, expected.name);
-  if (nameMatch === false && !receipt.receiverAccount) {
-    return { ok: false, reason: 'This receipt was not paid to the platform account.' };
+function lastDigits(value, n = 4) {
+  const d = digits(value);
+  return d.length >= n ? d.slice(-n) : null;
+}
+
+/**
+ * Detail checks beyond "paid to us and completed". Each failed check adds a
+ * reason; `retryable` is true only when every failure could clear up on a
+ * later read (page not fully loaded, payment still settling).
+ *
+ * ctx.user        { phone, createdAt } of the player claiming the deposit
+ * ctx.knownPayers payer numbers from this player's earlier approved deposits
+ * ctx.submittedAt when the player submitted the receipt (default now)
+ * ctx.reference   transaction number taken from the link
+ * ctx.settings    platform settings (depositMaxAgeHours, depositPayerCheck, ...)
+ */
+export function checkReceiptDetails(parsed, ctx = {}) {
+  const failures = [];
+  const fail = (reason, retryable = false) => failures.push({ reason, retryable });
+  const settings = ctx.settings || {};
+  const submittedAt = ctx.submittedAt ? new Date(ctx.submittedAt) : new Date();
+
+  if (parsed.currency !== 'ETB') fail(`Receipt currency is ${parsed.currency}, not ETB.`);
+  if (!statusIsSuccess(parsed.status)) fail(`The receipt status is "${parsed.status}", not completed.`, true);
+  if (!(parsed.amountSantim > 0)) fail('Could not read the amount from this receipt.', true);
+
+  const receiver = receiverVerdict(parsed);
+  if (!receiver.ok) fail(receiver.reason, Boolean(receiver.retryable));
+
+  if (parsed.provider === 'telebirr') {
+    // The transaction number printed on the receipt must be the one in the link.
+    if (!parsed.invoiceNo) {
+      fail('Could not read the transaction number on the receipt.', true);
+    } else if (ctx.reference && parsed.invoiceNo !== String(ctx.reference).toUpperCase()) {
+      fail(`Receipt number ${parsed.invoiceNo} does not match the link (${ctx.reference}).`);
+    }
+
+    // When it was paid: not in the future, not too old, not before the player existed.
+    const paidAt = parsed.paidAtIso ? new Date(parsed.paidAtIso) : null;
+    if (!paidAt) {
+      fail('Could not read the payment date on the receipt.', true);
+    } else {
+      const maxAgeHours = Number(settings.depositMaxAgeHours) || 24;
+      if (paidAt.getTime() > submittedAt.getTime() + 10 * 60_000) {
+        fail(`Payment date ${parsed.paidAt} is in the future.`);
+      } else if (submittedAt.getTime() - paidAt.getTime() > maxAgeHours * 3_600_000) {
+        fail(`Paid on ${parsed.paidAt}, more than ${maxAgeHours} hours before it was submitted.`);
+      }
+      const joined = ctx.user?.createdAt ? new Date(ctx.user.createdAt) : null;
+      if (joined && paidAt.getTime() < joined.getTime() - 15 * 60_000) {
+        fail(`Paid on ${parsed.paidAt}, before this player's account was created.`);
+      }
+    }
+
+    // Who paid: the player's registered phone, or a number an admin already
+    // approved a deposit from for this player (family, shop, agent). A new
+    // number goes to review once; approving it trusts it from then on.
+    if (ctx.user && String(settings.depositPayerCheck ?? '1') !== '0') {
+      const playerLast4 = lastDigits(ctx.user.phone);
+      const known = (ctx.knownPayers || []).map((p) => lastDigits(p)).filter(Boolean);
+      const allowed = new Set([playerLast4, ...known].filter(Boolean));
+      const payerLast4 = lastDigits(parsed.payerPhone);
+      if (!playerLast4 && String(settings.depositRequirePhone) === '1') {
+        fail('The player has no registered phone number to match against the payer.');
+      } else if (allowed.size && !payerLast4) {
+        fail('Could not read the payer telebirr number on the receipt.', true);
+      } else if (allowed.size && !allowed.has(payerLast4)) {
+        const phoneNote = playerLast4 ? `the player's phone (…${playerLast4})` : 'the player (no registered phone)';
+        fail(
+          `Paid from telebirr …${payerLast4}, which is not ${phoneNote} or a number they have paid from before. ` +
+            'Approving it trusts this number for their future deposits.',
+        );
+      }
+    }
   }
-  return { ok: true };
+
+  if (!failures.length) return { ok: true, reason: null, retryable: false };
+  return {
+    ok: false,
+    reason: failures.map((f) => f.reason).join(' '),
+    retryable: failures.every((f) => f.retryable),
+  };
 }
 
 function reviewResult(target, reason, parsed = null, link = target.url, retryable = false) {
@@ -492,6 +668,9 @@ export async function verifyReceiptLink(rawInput, options = {}) {
   const link = extractReceiptLink(rawInput);
   const target = classifyReceiptLink(link);
   const doFetch = options.fetchImpl || fetchImplementation;
+  // Telebirr only answers Ethiopian IPs: when the phone relay is connected it
+  // opens the receipt from Ethiopia. Tests inject their own fetch instead.
+  const useRelay = !options.fetchImpl && !fetchOverridden && relayOnline();
 
   if (target.kind === 'cbe-pdf') {
     return reviewResult(
@@ -515,7 +694,19 @@ export async function verifyReceiptLink(rawInput, options = {}) {
       if (viaApi?.parsed) parsed = viaApi.parsed;
     }
 
-    if (!parsed && target.kind === 'telebirr') {
+    if (!parsed && target.kind === 'telebirr' && useRelay) {
+      const page = await relayFetchText(link, { timeoutMs: options.relayTimeoutMs }).catch((err) => {
+        throw new ReceiptError(err.message, 'fetch_failed');
+      });
+      if (page.status !== 200) {
+        throw new ReceiptError(`The receipt page returned HTTP ${page.status} (via relay).`, 'fetch_failed');
+      }
+      parsed = parseTelebirrReceipt(page.body, target.reference);
+    } else if (!parsed && target.kind === 'telebirr' && !options.fetchImpl && !fetchOverridden && relayConfigured()) {
+      // The relay is set up but offline: a direct fetch from abroad would only
+      // time out, so report it as transient and let the re-check wait.
+      throw new ReceiptError('The receipt relay phone is offline.', 'fetch_failed');
+    } else if (!parsed && target.kind === 'telebirr') {
       const html = await doFetch(link, {
         redirect: 'error',
         headers: { Accept: 'text/html', 'User-Agent': 'EthioBingo/1.0' },
@@ -572,23 +763,16 @@ export async function verifyReceiptLink(rawInput, options = {}) {
     parsed.receiptUrl = link;
     parsed.reference = String(parsed.reference).trim();
 
-    // A receipt paid to a different account is never credited; it goes to
-    // admin review so the player can be told what happened.
-    const verdict = receiverVerdict(parsed);
-    if (!verdict.ok) return reviewResult(target, verdict.reason, parsed);
-
-    if (parsed.currency !== 'ETB') {
-      return reviewResult(target, `Receipt currency is ${parsed.currency}, not ETB.`, parsed);
-    }
-    if (!parsed.ok) {
-      const reason =
-        parsed.amountSantim <= 0
-          ? 'Could not read the amount from this receipt.'
-          : `The receipt status is "${parsed.status}", not completed.`;
-      // Both cases often resolve on their own: a slow receipt page or a
-      // payment that is still settling at the provider.
-      return reviewResult(target, reason, parsed, target.url, true);
-    }
+    // Receiver, status, amount, transaction number, payment date and payer are
+    // all checked; anything that fails goes to admin review, never credited.
+    const verdict = checkReceiptDetails(parsed, {
+      user: options.user,
+      knownPayers: options.knownPayers,
+      submittedAt: options.submittedAt,
+      reference: target.kind === 'telebirr' ? target.reference : null,
+      settings: options.settings || getSettings(),
+    });
+    if (!verdict.ok) return reviewResult(target, verdict.reason, parsed, target.url, verdict.retryable);
 
     return {
       needsReview: false,
