@@ -15,3 +15,8 @@ export function broadcast(event, payload) {
 export function broadcastState(state) {
   ioRef?.emit('state', state);
 }
+
+/** Countdown fields only; sent every second between full state updates. */
+export function broadcastTimers(timers) {
+  ioRef?.emit('timer', timers);
+}

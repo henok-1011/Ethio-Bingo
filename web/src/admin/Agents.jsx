@@ -2,9 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { dt, etb } from '../format.js';
 import { useToast } from '../components/Toast.jsx';
+import Pager from './Pager.jsx';
 
 export default function Agents({ token }) {
   const [agents, setAgents] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [detail, setDetail] = useState(null);
   const [search, setSearch] = useState('');
   const [users, setUsers] = useState([]);
@@ -15,16 +20,21 @@ export default function Agents({ token }) {
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
-  async function load() {
+  async function load(nextPage = page, nextSize = pageSize) {
     try {
-      setAgents(await api('/api/admin/agents', { token }));
+      const data = await api(`/api/admin/agents?page=${nextPage}&pageSize=${nextSize}`, { token });
+      setAgents(data.rows);
+      setPage(data.page);
+      setPageSize(data.pageSize);
+      setTotal(data.total);
+      setTotalPages(data.totalPages);
     } catch (err) {
       toast(err.message, 'error');
     }
   }
 
   useEffect(() => {
-    load();
+    load(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -34,8 +44,8 @@ export default function Agents({ token }) {
       return;
     }
     const timer = setTimeout(() => {
-      api(`/api/admin/users?search=${encodeURIComponent(search)}`, { token })
-        .then((rows) => setUsers(rows.slice(0, 20)))
+      api(`/api/admin/users?search=${encodeURIComponent(search)}&pageSize=20`, { token })
+        .then((result) => setUsers(result.rows))
         .catch(() => {});
     }, 350);
     return () => clearTimeout(timer);
@@ -75,7 +85,7 @@ export default function Agents({ token }) {
       setPromote({ userId: '', email: '', password: '' });
       setSearch('');
       setUsers([]);
-      await load();
+      await load(1);
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -90,7 +100,7 @@ export default function Agents({ token }) {
       const result = await api('/api/admin/agents/create', { token, method: 'POST', body: create });
       toast(`Agent created. Login: ${result.login.email}`);
       setCreate({ name: '', phone: '', email: '', password: '' });
-      await load();
+      await load(1);
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -251,7 +261,7 @@ export default function Agents({ token }) {
       <section className="panel">
         <div className="section-title">
           <h3>Agents</h3>
-          <button type="button" className="btn ghost small" onClick={load}>
+          <button type="button" className="btn ghost small" onClick={() => load()}>
             Refresh
           </button>
         </div>
@@ -320,6 +330,14 @@ export default function Agents({ token }) {
             </tbody>
           </table>
         </div>
+        <Pager
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          onPage={(next) => load(next)}
+          onPageSize={setPageSize}
+        />
       </section>
 
       {detail && (

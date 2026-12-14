@@ -107,8 +107,8 @@ export default function GameControl({ token }) {
       return;
     }
     const timer = setTimeout(() => {
-      api(`/api/admin/users?search=${encodeURIComponent(userSearch)}`, { token })
-        .then((rows) => setUsers(rows.slice(0, 20)))
+      api(`/api/admin/users?search=${encodeURIComponent(userSearch)}&pageSize=20`, { token })
+        .then((result) => setUsers(result.rows))
         .catch(() => {});
     }, 350);
     return () => clearTimeout(timer);
@@ -121,11 +121,9 @@ export default function GameControl({ token }) {
       return undefined;
     }
     const timer = setTimeout(() => {
-      api(`/api/admin/users?search=${encodeURIComponent(bonusUserSearch)}`, { token })
-        .then((rows) =>
-          setBonusUsers(
-            rows.filter((user) => user.role === 'player' && !user.isBanned).slice(0, 20),
-          ),
+      api(`/api/admin/users?search=${encodeURIComponent(bonusUserSearch)}&pageSize=20`, { token })
+        .then((result) =>
+          setBonusUsers(result.rows.filter((user) => user.role === 'player' && !user.isBanned)),
         )
         .catch(() => {});
     }, 350);
@@ -339,8 +337,8 @@ export default function GameControl({ token }) {
   if (!form) return <div className="panel">Loading settings…</div>;
 
   const queuedOverride = parseNextWinner(settings?.nextWinner);
-  const override = game?.forcedWinner || queuedOverride;
-  const overrideIsLive = Boolean(game?.forcedWinner);
+  const liveOverride = game?.forcedWinner || null;
+  const override = liveOverride || queuedOverride;
 
   const calledSet = new Set(game?.calledNumbers || []);
   const upcoming = game?.upcomingNumbers || [];
@@ -790,28 +788,44 @@ export default function GameControl({ token }) {
             <span className="badge danger">Audited</span>
           </div>
           <p className="muted small">
-            Applies to the current waiting round. If the round is already calling, the player must already hold a card
-            in it; otherwise the override waits for the next round. A bot stays selected for every round until you clear
-            it or choose a specific player; a specific player wins once. Bots are held back while a human winner is
-            forced. Every override is written to the audit log.
+            The current round and the next round can have different winners. A round that is already prepared cannot
+            change its winner, so a new choice waits for the next round. If the round is already calling, the player
+            must already hold a card in it. A bot stays selected for every round until you clear it or choose a
+            specific player; a specific player wins once. Bots are held back while a human winner is forced. Every
+            override is written to the audit log.
           </p>
-          <div className="current-override">
-            Current: <strong>{override ? `${override.name || 'Random bot'} (${override.type})` : 'none'}</strong>
-            {override && (
-              <>
-                <span className="muted small">
-                  {override.type === 'bot'
-                    ? ' · repeats every round'
-                    : overrideIsLive
-                      ? ' · current round'
-                      : ' · queued for the next available round'}
-                </span>
-                <button type="button" className="link-btn" onClick={clearWinner}>
-                  clear
-                </button>
-              </>
-            )}
+          <div className="mini-grid">
+            <div>
+              <span className="muted small">Current round</span>
+              <strong>
+                {liveOverride
+                  ? `${liveOverride.name || 'Random bot'} (${liveOverride.type})`
+                  : 'RNG decides'}
+              </strong>
+            </div>
+            <div>
+              <span className="muted small">Next round</span>
+              <strong>
+                {queuedOverride
+                  ? `${queuedOverride.name || 'Random bot'} (${queuedOverride.type})`
+                  : 'RNG decides'}
+              </strong>
+            </div>
           </div>
+          {liveOverride && queuedOverride && liveOverride.type !== queuedOverride.type && (
+            <p className="notice">
+              The current round is already prepared. Your next-round choice is saved. Clearing now also
+              deletes that choice.
+            </p>
+          )}
+          {override && (
+            <div className="current-override">
+              <span>Clearing removes the current winner and the next-round choice.</span>
+              <button type="button" className="link-btn" onClick={clearWinner}>
+                clear
+              </button>
+            </div>
+          )}
           <form className="winner-form" onSubmit={applyWinner}>
             <label className="field">
               <span>Winner type</span>

@@ -24,6 +24,34 @@ export const int = (value, fallback = 0) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+export function pageParams(req, defaultSize = 25) {
+  const page = Math.max(1, int(req.query?.page, 1));
+  const pageSize = Math.min(100, Math.max(1, int(req.query?.pageSize, defaultSize)));
+  return { page, pageSize };
+}
+
+export function pageInfo(total, { page, pageSize }) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, totalPages);
+  return {
+    page: safePage,
+    pageSize,
+    total,
+    totalPages,
+    skip: (safePage - 1) * pageSize,
+  };
+}
+
+export function pageResult(rows, info) {
+  return {
+    rows,
+    page: info.page,
+    pageSize: info.pageSize,
+    total: info.total,
+    totalPages: info.totalPages,
+  };
+}
+
 export const maskName = (name) => {
   if (!name) return 'Player';
   const clean = String(name).trim();

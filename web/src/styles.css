@@ -2525,6 +2525,20 @@ td strong {
   font-size: 10.5px;
   word-break: break-all;
 }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.pager-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .rules-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

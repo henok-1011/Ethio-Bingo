@@ -22,6 +22,7 @@ import agentRouter from './routes/agent.js';
 import relayRouter from './routes/relay.js';
 import { relayConfigured, startRelayMonitor } from './relay.js';
 import { sendAdminAlert } from './alerts.js';
+import { assetCacheControl, gzipBuildAssets, gzipJson } from './static-assets.js';
 
 const PORT = Number(process.env.PORT || 4000);
 const corsOrigins = String(process.env.CORS_ORIGIN || '')
@@ -73,6 +74,7 @@ app.get(
   }),
 );
 
+app.use('/api', gzipJson());
 app.use('/api/auth', authRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/agent', agentRouter);
@@ -84,11 +86,20 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'Endpoint not found
 
 const hasWebBuild = fs.existsSync(path.join(WEB_DIST, 'index.html'));
 if (hasWebBuild) {
-  app.use(express.static(WEB_DIST));
+  app.use(gzipBuildAssets(WEB_DIST));
+  app.use(
+    express.static(WEB_DIST, {
+      setHeaders: (res, filePath) => {
+        res.setHeader('Cache-Control', assetCacheControl(filePath));
+        res.setHeader('Vary', 'Accept-Encoding');
+      },
+    }),
+  );
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.startsWith('/socket.io')) {
       return next();
     }
+    res.set('Cache-Control', 'no-cache');
     return res.sendFile(path.join(WEB_DIST, 'index.html'));
   });
 }

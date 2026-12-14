@@ -15,7 +15,7 @@ Trade-offs of the free plan (read before you rely on it for real money):
 | 750 instance-hours / month | One always-warm service uses ~744 | Only one service — never scale above 1 |
 | 0.1 CPU, 512 MB RAM | Fine for a small room, tight beyond that | Upgrade to Starter ($7) when revenue allows |
 | Ephemeral filesystem | Only admin voice clips are files and are lost on redeploy | Re-upload clips in the admin panel after a deploy |
-| 5 GB bandwidth / month | Enough for gameplay; watch heavy audio | Serve voice clips in compressed format |
+| 5 GB bandwidth / month | Extra use costs $0.15/GB, or the service stops without a card | Text responses are gzipped, assets are cached, and the game sends full state only on change |
 | 100 Neon CU-hours / month | The engine runs rounds 24/7, so the database never scales to zero: at the 0.25 CU minimum that is ~400 h, i.e. ~16 days | Run the keep-alive monitor only during game hours (see step 5) |
 
 The game must run as a **single instance** (rooms and timers live in memory), so do not enable

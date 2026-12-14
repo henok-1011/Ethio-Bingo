@@ -5,7 +5,7 @@ import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import { prisma } from '../db.js';
 import { requireStaff } from '../auth.js';
-import { asyncHandler, AppError } from '../util.js';
+import { asyncHandler, AppError, pageInfo, pageParams, pageResult } from '../util.js';
 import { adminOverview, exportCsv, phoneStatusWhere } from '../analytics.js';
 import { getSettings, updateSettings } from '../settings.js';
 import {
@@ -106,17 +106,20 @@ router.get(
     const phoneWhere = phoneStatusWhere(phoneStatus);
     if (phoneWhere) filters.push(phoneWhere);
     const where = filters.length ? { AND: filters } : {};
+    const total = await prisma.user.count({ where });
+    const info = pageInfo(total, pageParams(req));
     const users = await prisma.user.findMany({
       where,
       orderBy: { id: 'desc' },
-      take: 100,
+      skip: info.skip,
+      take: info.pageSize,
       include: {
         agent: true,
         referredByAgent: { include: { user: { select: { firstName: true, username: true } } } },
       },
     });
     res.json(
-      users.map((u) => ({
+      pageResult(users.map((u) => ({
         id: u.id,
         telegramId: u.telegramId,
         username: u.username,
@@ -137,7 +140,7 @@ router.get(
               referralCode: u.referredByAgent.referralCode,
             }
           : null,
-      })),
+      })), info),
     );
   }),
 );
@@ -252,13 +255,17 @@ router.get(
   '/withdrawals',
   asyncHandler(async (req, res) => {
     const status = String(req.query.status || '').toUpperCase();
+    const where = status ? { status } : {};
+    const total = await prisma.withdrawal.count({ where });
+    const info = pageInfo(total, pageParams(req));
     const rows = await prisma.withdrawal.findMany({
-      where: status ? { status } : {},
+      where,
       include: { user: { select: { id: true, firstName: true, username: true, telegramId: true, balance: true } } },
       orderBy: { id: 'desc' },
-      take: 200,
+      skip: info.skip,
+      take: info.pageSize,
     });
-    res.json(rows);
+    res.json(pageResult(rows, info));
   }),
 );
 
@@ -282,13 +289,17 @@ router.get(
   '/deposits',
   asyncHandler(async (req, res) => {
     const status = String(req.query.status || 'PENDING_REVIEW').toUpperCase();
+    const where = status === 'ALL' ? {} : { status };
+    const total = await prisma.deposit.count({ where });
+    const info = pageInfo(total, pageParams(req));
     const rows = await prisma.deposit.findMany({
-      where: status === 'ALL' ? {} : { status },
+      where,
       include: { user: { select: { id: true, firstName: true, username: true, telegramId: true } } },
       orderBy: { id: 'desc' },
-      take: 200,
+      skip: info.skip,
+      take: info.pageSize,
     });
-    res.json(rows);
+    res.json(pageResult(rows, info));
   }),
 );
 
@@ -325,7 +336,9 @@ router.post(
 
 router.get(
   '/agents',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
+    const total = await prisma.agent.count();
+    const info = pageInfo(total, pageParams(req));
     const agents = await prisma.agent.findMany({
       include: {
         user: { select: { id: true, firstName: true, username: true, telegramId: true, isBanned: true } },
@@ -333,10 +346,11 @@ router.get(
         _count: { select: { referrals: true } },
       },
       orderBy: { id: 'desc' },
-      take: 200,
+      skip: info.skip,
+      take: info.pageSize,
     });
     res.json(
-      agents.map((a) => ({
+      pageResult(agents.map((a) => ({
         id: a.id,
         userId: a.userId,
         name: a.user?.firstName || a.user?.username,
@@ -352,7 +366,7 @@ router.get(
         referralCount: a._count.referrals,
         pendingWithdrawals: a.withdrawals.reduce((sum, w) => sum + w.amount, 0),
         createdAt: a.createdAt,
-      })),
+      })), info),
     );
   }),
 );
@@ -557,13 +571,17 @@ router.get(
   '/agent-withdrawals',
   asyncHandler(async (req, res) => {
     const status = String(req.query.status || '').toUpperCase();
+    const where = status ? { status } : {};
+    const total = await prisma.agentWithdrawal.count({ where });
+    const info = pageInfo(total, pageParams(req));
     const rows = await prisma.agentWithdrawal.findMany({
-      where: status ? { status } : {},
+      where,
       include: { agent: { include: { user: { select: { firstName: true, username: true, telegramId: true } } } } },
       orderBy: { id: 'desc' },
-      take: 200,
+      skip: info.skip,
+      take: info.pageSize,
     });
-    res.json(rows);
+    res.json(pageResult(rows, info));
   }),
 );
 
@@ -815,9 +833,15 @@ router.delete(
 
 router.get(
   '/audit',
-  asyncHandler(async (_req, res) => {
-    const rows = await prisma.adminAction.findMany({ orderBy: { id: 'desc' }, take: 100 });
-    res.json(rows);
+  asyncHandler(async (req, res) => {
+    const total = await prisma.adminAction.count();
+    const info = pageInfo(total, pageParams(req));
+    const rows = await prisma.adminAction.findMany({
+      orderBy: { id: 'desc' },
+      skip: info.skip,
+      take: info.pageSize,
+    });
+    res.json(pageResult(rows, info));
   }),
 );
 

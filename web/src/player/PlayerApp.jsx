@@ -4,7 +4,6 @@ import { io } from 'socket.io-client';
 import { api } from '../api.js';
 import { haptic, tg } from '../telegram.js';
 import { speakPhrase } from '../voice.js';
-import { preloadStreakSounds } from '../sounds.js';
 import { useToast } from '../components/Toast.jsx';
 import TopBar from './TopBar.jsx';
 import GameScreen from './GameScreen.jsx';
@@ -143,7 +142,6 @@ export default function PlayerApp() {
       .then((data) => {
         if (cancelled) return;
         setStreak(data);
-        preloadStreakSounds();
       })
       .catch(() => {})
       .finally(() => {
@@ -172,6 +170,9 @@ export default function PlayerApp() {
       }
     });
     socket.on('you', (payload) => setYou(payload));
+    socket.on('timer', (patch) => {
+      setGame((prev) => (prev && prev.id === patch?.id ? { ...prev, ...patch } : prev));
+    });
     socket.on('announcement', (payload) => {
       setMe((prev) => (prev ? { ...prev, announcement: payload } : prev));
     });

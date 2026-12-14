@@ -2,9 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { dt, etb, txLabel, txSign } from '../format.js';
 import { useToast } from '../components/Toast.jsx';
+import Pager from './Pager.jsx';
 
 export default function Users({ token, phoneFilter, onPhoneFilterChange }) {
   const [rows, setRows] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState('');
   const [detail, setDetail] = useState(null);
   const [adjust, setAdjust] = useState({ amount: '', reason: '' });
@@ -12,14 +17,17 @@ export default function Users({ token, phoneFilter, onPhoneFilterChange }) {
   const [requestingPhone, setRequestingPhone] = useState(false);
   const toast = useToast();
 
-  async function load(query = search, filter = phoneFilter) {
+  async function load(query = search, filter = phoneFilter, nextPage = page, nextSize = pageSize) {
     try {
-      setRows(
-        await api(
-          `/api/admin/users?search=${encodeURIComponent(query)}&phoneStatus=${encodeURIComponent(filter)}`,
-          { token },
-        ),
+      const data = await api(
+        `/api/admin/users?search=${encodeURIComponent(query)}&phoneStatus=${encodeURIComponent(filter)}&page=${nextPage}&pageSize=${nextSize}`,
+        { token },
       );
+      setRows(data.rows);
+      setPage(data.page);
+      setPageSize(data.pageSize);
+      setTotal(data.total);
+      setTotalPages(data.totalPages);
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -111,7 +119,7 @@ export default function Users({ token, phoneFilter, onPhoneFilterChange }) {
             className="search-form"
             onSubmit={(event) => {
               event.preventDefault();
-              load();
+              load(search, phoneFilter, 1);
             }}
           >
             <input
@@ -123,7 +131,7 @@ export default function Users({ token, phoneFilter, onPhoneFilterChange }) {
               value={phoneFilter}
               onChange={(event) => {
                 onPhoneFilterChange(event.target.value);
-                load(search, event.target.value);
+                load(search, event.target.value, 1);
               }}
               aria-label="Filter by phone number"
             >
@@ -214,6 +222,14 @@ export default function Users({ token, phoneFilter, onPhoneFilterChange }) {
             </tbody>
           </table>
         </div>
+        <Pager
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          onPage={(next) => load(search, phoneFilter, next)}
+          onPageSize={(size) => load(search, phoneFilter, 1, size)}
+        />
       </section>
 
       {detail && (

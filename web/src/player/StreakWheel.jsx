@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Gift, Sparkles } from 'lucide-react';
 import { etbShort } from '../format.js';
-import { playSound, stopSound } from '../sounds.js';
+import { playSound, preloadStreakSounds, stopSound } from '../sounds.js';
 import TierIcon from './StreakIcon.jsx';
 
 const SEGMENT_DEG = 360 / 8;
@@ -35,6 +35,7 @@ export default function StreakWheel({ streak, sfxOn = true, onClose }) {
   };
 
   useEffect(() => {
+    if (pending) preloadStreakSounds();
     clearTimers();
     setAngle(0);
     setSpinning(false);

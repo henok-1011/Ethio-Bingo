@@ -2,7 +2,7 @@ import { prisma } from './db.js';
 import { getSettings, setSetting } from './settings.js';
 import { buildCardPool, cardHasBingo, cardsHaveBingo, completedPatterns, generateCard, shuffleDeck, winningCardFor } from './bingo.js';
 import { emptyMarks, markCard, markCalledNumbers, unmarkCard } from './marking.js';
-import { broadcast, broadcastState, emitToUser } from './realtime.js';
+import { broadcast, broadcastState, broadcastTimers, emitToUser } from './realtime.js';
 import { AppError } from './util.js';
 import {
   creditCardPurchaseCommissions,
@@ -249,6 +249,18 @@ function forcedPlayerFor(round) {
   );
 }
 
+function timerFields(round, now = Date.now()) {
+  return {
+    id: round.id,
+    nextCallInMs: round.status === 'CALLING' ? Math.max(0, round.nextCallAt - now) : null,
+    startsInMs: round.status === 'WAITING' && Number(getSettings().autoStart) !== 0
+      ? Math.max(0, round.waitEndsAt - now)
+      : null,
+    selectionEndsInMs: round.status === 'WAITING' ? Math.max(0, round.waitEndsAt - now) : null,
+    nextRoundInMs: round.status === 'ENDED' ? Math.max(0, round.nextRoundAt - now) : null,
+  };
+}
+
 export function getPublicState() {
   const round = state.current;
   if (!round) {
@@ -294,12 +306,7 @@ export function getPublicState() {
     calledNumbers: [...round.called],
     lastCalled: round.lastCalled,
     takenCards: [...round.taken.keys()],
-    nextCallInMs: round.status === 'CALLING' ? Math.max(0, round.nextCallAt - now) : null,
-    startsInMs: round.status === 'WAITING' && Number(getSettings().autoStart) !== 0
-      ? Math.max(0, round.waitEndsAt - now)
-      : null,
-    selectionEndsInMs: round.status === 'WAITING' ? Math.max(0, round.waitEndsAt - now) : null,
-    nextRoundInMs: round.status === 'ENDED' ? Math.max(0, round.nextRoundAt - now) : null,
+    ...timerFields(round, now),
     roundEndDelayMs: Number(getSettings().roundEndDelayMs),
     winners: round.winners || [],
     drawNumber: round.called.size,
@@ -330,16 +337,51 @@ export function getStateForUser(userId) {
   return { ...getPublicState(), you: getPlayerView(state.current, userId) };
 }
 
+function roundSignature(round) {
+  if (!round) return 'idle';
+  return [
+    round.id,
+    round.status,
+    round.called.size,
+    round.lastCalled ?? '',
+    round.taken.size,
+    round.players.length,
+    round.winnerIds?.length ?? 0,
+    round.winners?.length ?? 0,
+    round.nextCallAt,
+    round.waitEndsAt,
+    round.nextRoundAt,
+  ].join('|');
+}
+
+let lastSignature = '';
+
 function broadcastAll() {
+  const round = state.current;
+  lastSignature = roundSignature(round);
   const pub = getPublicState();
   broadcastState(pub);
-  const round = state.current;
   if (!round) return;
   for (const player of round.players) {
     if (player.userId) {
       emitToUser(player.userId, 'you', getPlayerView(round, player.userId));
     }
   }
+}
+
+/**
+ * The goal changes only a few times per round, but the countdown changes every
+ * second. Send the full state (several KB to every player) only on a real
+ * change, and the small timer object otherwise.
+ */
+function broadcastTick() {
+  const round = state.current;
+  if (!round) return;
+  if (roundSignature(round) !== lastSignature) {
+    broadcastAll();
+    return;
+  }
+  broadcastTimers(timerFields(round));
 }
 
 async function refundStaleRounds() {
@@ -1192,7 +1234,7 @@ async function tick() {
       await createRound();
       return;
     }
-    broadcastAll();
+    broadcastTick();
   } catch (err) {
     console.error('[engine] tick failed', err);
   } finally {

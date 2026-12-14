@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { dt, etb } from '../format.js';
 import { useToast } from '../components/Toast.jsx';
+import Pager from './Pager.jsx';
 
 function receiptInfo(row) {
   try {
@@ -35,22 +36,32 @@ export default function Withdrawals({ token }) {
   const [tab, setTab] = useState('player');
   const [status, setStatus] = useState('PENDING');
   const [rows, setRows] = useState([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [notes, setNotes] = useState({});
   const [depositAmounts, setDepositAmounts] = useState({});
   const [busy, setBusy] = useState(false);
   const [relay, setRelay] = useState(null);
   const toast = useToast();
 
-  async function load() {
+  async function load(nextPage = page, nextSize = pageSize) {
     try {
       const queryStatus = tab === 'deposits' ? (status === 'PENDING' ? 'PENDING_REVIEW' : status) : status;
+      const query = `status=${queryStatus}&page=${nextPage}&pageSize=${nextSize}`;
       const path =
         tab === 'player'
-          ? `/api/admin/withdrawals?status=${queryStatus}`
+          ? `/api/admin/withdrawals?${query}`
           : tab === 'agent'
-            ? `/api/admin/agent-withdrawals?status=${queryStatus}`
-            : `/api/admin/deposits?status=${queryStatus}`;
-      setRows(await api(path, { token }));
+            ? `/api/admin/agent-withdrawals?${query}`
+            : `/api/admin/deposits?${query}`;
+      const data = await api(path, { token });
+      setRows(data.rows);
+      setPage(data.page);
+      setPageSize(data.pageSize);
+      setTotal(data.total);
+      setTotalPages(data.totalPages);
       if (tab === 'deposits') setRelay(await api('/api/admin/relay/status', { token }).catch(() => null));
     } catch (err) {
       toast(err.message, 'error');
@@ -58,9 +69,9 @@ export default function Withdrawals({ token }) {
   }
 
   useEffect(() => {
-    load();
+    load(1, pageSize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, tab, status]);
+  }, [token, tab, status, pageSize]);
 
   async function act(row, action) {
     if (busy) return;
@@ -115,7 +126,7 @@ export default function Withdrawals({ token }) {
                 </option>
               ))}
             </select>
-            <button type="button" className="btn ghost small" onClick={load}>
+            <button type="button" className="btn ghost small" onClick={() => load()}>
               Refresh
             </button>
           </div>
@@ -288,6 +299,14 @@ export default function Withdrawals({ token }) {
             </tbody>
           </table>
         </div>
+        <Pager
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          onPage={(next) => load(next)}
+          onPageSize={setPageSize}
+        />
         <p className="fine-print">
           {tab === 'deposits'
             ? 'Open the receipt link and confirm the amount was paid to the platform Telebirr/CBE account before approving — approval credits the wallet instantly.'

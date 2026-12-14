@@ -111,8 +111,8 @@ async function main() {
   check('duplicate receipt link rejected', duplicate.status === 409);
 
   const pending = await request('/api/admin/deposits?status=PENDING_REVIEW', { token: adminToken });
-  const reviewRow = pending.data.find((d) => d.id === deposit.data.depositId);
-  check('deposit appears in review queue', Boolean(reviewRow), JSON.stringify(pending.data?.[0] || {}));
+  const reviewRow = pending.data.rows.find((d) => d.id === deposit.data.depositId);
+  check('deposit appears in review queue', Boolean(reviewRow), JSON.stringify(pending.data.rows?.[0] || {}));
 
   const approve = await request(`/api/admin/deposits/${deposit.data.depositId}/approve`, {
     token: adminToken,
