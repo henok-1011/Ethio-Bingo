@@ -6,6 +6,7 @@ import { ToastProvider } from './components/Toast.jsx';
 import { initTelegram } from './telegram.js';
 import './styles.css';
 import './streak.css';
+import './deposit-bonus.css';
 
 initTelegram();
 

@@ -89,12 +89,21 @@ test('a readable matching receipt is credited by the retry worker', async () => 
 
     const freshUser = await prisma.user.findUnique({ where: { id: user.id } });
     assert.equal(freshUser.balance, 15000);
+    // The default 20% deposit bonus is play-only money.
+    assert.equal(freshUser.bonusBalance, 3000);
 
     const ledger = await prisma.transaction.findFirst({
       where: { userId: user.id, type: 'deposit' },
     });
     assert.equal(ledger.amount, 15000);
     assert.equal(ledger.status, 'completed');
+
+    const bonusRow = await prisma.transaction.findFirst({
+      where: { userId: user.id, type: 'bonus' },
+    });
+    assert.equal(bonusRow.amount, 3000);
+    assert.equal(bonusRow.status, 'completed');
+    assert.match(bonusRow.reference, /^deposit_bonus:/);
   } finally {
     setReceiptFetchForTests(null);
     await prisma.transaction.deleteMany({ where: { userId: user.id } });

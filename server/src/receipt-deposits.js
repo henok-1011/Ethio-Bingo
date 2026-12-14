@@ -6,6 +6,7 @@ import { classifyReceiptLink, extractReceiptLink, hashReceiptLink, verifyReceipt
 import { relayConfigured, relayOnline } from './relay.js';
 import { depositReviewAlert } from './alerts.js';
 import { sendTelegramText } from './telegram.js';
+import { announceDepositBonus, creditDepositBonus } from './deposit-bonus.js';
 
 // While the relay phone is offline, Telebirr re-checks wait for it instead of
 // using up their attempts; after this long they go to manual review anyway.
@@ -143,8 +144,9 @@ export async function verifyReceiptDeposit(user, rawInput) {
   const retryable = Boolean(needsReview && !overLimit && verification.retryable && verification.receiptUrl);
 
   let deposit;
+  let depositBonus = { bonus: 0, percent: 0 };
   try {
-    deposit = await prisma.$transaction(async (tx) => {
+    const outcome = await prisma.$transaction(async (tx) => {
       const created = await tx.deposit.create({
         data: {
           userId: user.id,
@@ -178,9 +180,19 @@ export async function verifyReceiptDeposit(user, rawInput) {
             meta: `deposit:${created.id}`,
           },
         });
+        const bonus = await creditDepositBonus({
+          userId: user.id,
+          depositAmountSantim: amount,
+          depositId: created.id,
+          txRef,
+          tx,
+        });
+        return { deposit: created, bonus };
       }
-      return created;
+      return { deposit: created, bonus: { bonus: 0, percent: 0 } };
     });
+    deposit = outcome.deposit;
+    depositBonus = outcome.bonus;
   } catch (err) {
     if (err?.code === 'P2002') {
       throw new AppError('This transaction has already been submitted.', 409);
@@ -208,18 +220,36 @@ export async function verifyReceiptDeposit(user, rawInput) {
 
   const updatedUser = await prisma.user.findUnique({
     where: { id: user.id },
-    select: { balance: true },
+    select: { balance: true, bonusBalance: true },
   });
-  emitToUser(user.id, 'balance', { balance: updatedUser?.balance ?? 0 });
+  emitToUser(user.id, 'balance', {
+    balance: updatedUser?.balance ?? 0,
+    bonusBalance: updatedUser?.bonusBalance ?? 0,
+  });
+  if (depositBonus.bonus > 0) {
+    await announceDepositBonus(user.id, {
+      bonus: depositBonus.bonus,
+      percent: depositBonus.percent,
+      depositAmountSantim: amount,
+      depositId: deposit.id,
+    });
+  }
 
   return {
     status: 'verified',
     depositId: deposit.id,
     amount,
     balance: updatedUser?.balance ?? 0,
+    bonus: depositBonus.bonus,
+    bonusPercent: depositBonus.percent,
+    bonusBalance: updatedUser?.bonusBalance ?? 0,
     provider: verification.provider,
     txRef,
-    message: `${amount / 100} ETB added to your balance.`,
+    message: `${amount / 100} ETB added to your balance.${
+      depositBonus.bonus > 0
+        ? ` ${depositBonus.bonus / 100} ETB play-only deposit bonus added.`
+        : ''
+    }`,
   };
 }
 
@@ -364,7 +394,14 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
           meta: `deposit:${deposit.id}`,
         },
       });
-      return true;
+      const bonus = await creditDepositBonus({
+        userId: deposit.userId,
+        depositAmountSantim: amount,
+        depositId: deposit.id,
+        txRef: deposit.txRef,
+        tx,
+      });
+      return bonus;
     });
 
     if (!credited) continue;
@@ -372,13 +409,24 @@ export async function retryPendingReceiptDeposits({ limit = 10, fetchImpl, now =
 
     const fresh = await prisma.user.findUnique({
       where: { id: deposit.userId },
-      select: { balance: true },
+      select: { balance: true, bonusBalance: true },
     });
-    emitToUser(deposit.userId, 'balance', { balance: fresh?.balance ?? 0 });
+    emitToUser(deposit.userId, 'balance', {
+      balance: fresh?.balance ?? 0,
+      bonusBalance: fresh?.bonusBalance ?? 0,
+    });
     tellPlayer(
       user,
       `✅ ${amount / 100} ETB ተቀማጭዎ ተረጋግጧል።\n✅ Your ${amount / 100} ETB deposit is confirmed and added to your balance.`,
     );
+    if (credited.bonus > 0) {
+      await announceDepositBonus(deposit.userId, {
+        bonus: credited.bonus,
+        percent: credited.percent,
+        depositAmountSantim: amount,
+        depositId: deposit.id,
+      });
+    }
   }
 
   return result;

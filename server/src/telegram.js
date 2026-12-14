@@ -53,7 +53,7 @@ function miniAppUrl(startParam) {
   return process.env.PUBLIC_URL || 'http://localhost:5173';
 }
 
-function openAppMarkup(startParam) {
+export function openAppMarkup(startParam) {
   const url = miniAppUrl(startParam);
   if (!/^https:\/\//i.test(url)) return undefined;
   return { inline_keyboard: [[{ text: '🎱 Open Ethio Bingo', url }]] };

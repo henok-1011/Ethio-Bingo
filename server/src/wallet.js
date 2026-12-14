@@ -3,6 +3,7 @@ import { getSettings } from './settings.js';
 import { AppError } from './util.js';
 import { parsePaymentSms } from './payments.js';
 import { emitToUser } from './realtime.js';
+import { announceDepositBonus, depositBonusPercent, depositBonusSantim } from './deposit-bonus.js';
 
 // Payment / payout destinations currently supported by the platform.
 // Unsupported banks and wallets have been removed from the list on purpose.
@@ -84,6 +85,8 @@ export async function verifyDeposit(user, rawSms, expectedAmountSantim = null) {
     };
   }
 
+  const percent = depositBonusPercent();
+  const bonus = depositBonusSantim(amount);
   await prisma.$transaction([
     prisma.user.update({ where: { id: user.id }, data: { balance: { increment: amount } } }),
     prisma.transaction.create({
@@ -97,17 +100,44 @@ export async function verifyDeposit(user, rawSms, expectedAmountSantim = null) {
       },
     }),
     prisma.deposit.update({ where: { id: deposit.id }, data: { status: 'VERIFIED', verifiedAt: new Date() } }),
+    ...(bonus > 0
+      ? [
+          prisma.user.update({ where: { id: user.id }, data: { bonusBalance: { increment: bonus } } }),
+          prisma.transaction.create({
+            data: {
+              userId: user.id,
+              type: 'bonus',
+              amount: bonus,
+              status: 'completed',
+              reference: `deposit_bonus:${parsed.txRef}`,
+              meta: `${percent}% deposit bonus on a ${amount / 100} ETB deposit (play-only) deposit:${deposit.id}`,
+            },
+          }),
+        ]
+      : []),
   ]);
 
   const balance = await pushBalance(user.id);
+  if (bonus > 0) {
+    await announceDepositBonus(user.id, {
+      bonus,
+      percent,
+      depositAmountSantim: amount,
+      depositId: deposit.id,
+    });
+  }
 
   return {
     status: 'verified',
     amount,
     balance,
+    bonus,
+    bonusPercent: percent,
     provider: parsed.provider,
     txRef: parsed.txRef,
-    message: `${amount / 100} ETB added to your balance.`,
+    message: `${amount / 100} ETB added to your balance.${
+      bonus > 0 ? ` ${bonus / 100} ETB play-only deposit bonus added.` : ''
+    }`,
   };
 }
 
@@ -122,6 +152,8 @@ export async function approveDeposit(depositId, staffId, amountOverride = null) 
     throw new AppError('Amount looks unusually large. Double-check the receipt before approving.');
   }
 
+  const percent = depositBonusPercent();
+  const bonus = depositBonusSantim(amount);
   await prisma.$transaction([
     prisma.user.update({ where: { id: deposit.userId }, data: { balance: { increment: amount } } }),
     prisma.transaction.create({
@@ -141,10 +173,36 @@ export async function approveDeposit(depositId, staffId, amountOverride = null) 
     prisma.adminAction.create({
       data: { staffId, actionType: 'deposit_approve', details: `deposit:${deposit.id} amount:${amount}` },
     }),
+    ...(bonus > 0
+      ? [
+          prisma.user.update({
+            where: { id: deposit.userId },
+            data: { bonusBalance: { increment: bonus } },
+          }),
+          prisma.transaction.create({
+            data: {
+              userId: deposit.userId,
+              type: 'bonus',
+              amount: bonus,
+              status: 'completed',
+              reference: `deposit_bonus:${deposit.txRef}`,
+              meta: `${percent}% deposit bonus on a ${amount / 100} ETB deposit (play-only) deposit:${deposit.id}`,
+            },
+          }),
+        ]
+      : []),
   ]);
 
   await pushBalance(deposit.userId);
-  return { ok: true, amount };
+  if (bonus > 0) {
+    await announceDepositBonus(deposit.userId, {
+      bonus,
+      percent,
+      depositAmountSantim: amount,
+      depositId: deposit.id,
+    });
+  }
+  return { ok: true, amount, bonus, bonusPercent: percent };
 }
 
 export async function rejectDeposit(depositId, staffId, note) {

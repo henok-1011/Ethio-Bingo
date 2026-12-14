@@ -9,6 +9,8 @@ export const DEFAULT_SETTINGS = {
   stake: '2000', // 20 ETB entry fee
   registrationBonusEnabled: '1', // welcome bonus for newly created players
   registrationBonus: '5000', // 50 ETB, stored in santim
+  depositBonusEnabled: '1', // play-only bonus on every verified deposit
+  depositBonusPercent: '20', // percent of the deposit, e.g. 20 = 20%
   botCount: '8',
   botAuto: '1', // auto ranges up to botCount; manual uses botCount exactly
   waitSeconds: '30', // card selection window

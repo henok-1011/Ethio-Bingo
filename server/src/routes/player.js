@@ -11,6 +11,7 @@ import { setSetting } from '../settings.js';
 import { getDepositAccounts } from '../receipts.js';
 import { referralLinkFor } from './auth.js';
 import { getStreakSummary, revealStreak } from '../streak.js';
+import { depositBonusPercent } from '../deposit-bonus.js';
 
 const router = Router();
 router.use(requirePlayer);
@@ -72,6 +73,10 @@ router.get(
       pendingWithdrawal,
       pendingDeposits,
       config: {
+        depositBonus: {
+          enabled: depositBonusPercent(settings) > 0,
+          percent: depositBonusPercent(settings),
+        },
         stake: Number(settings.stake),
         minWithdraw: Number(settings.minWithdraw),
         maxAutoVerify: Number(settings.maxAutoVerify),

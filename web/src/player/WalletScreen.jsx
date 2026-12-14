@@ -17,7 +17,7 @@ const CBE_STEPS = [
   '4የደረሳችሁን የክፍያ ማረጋገጫ (receipt) ሊንክ ሙሉውን ኮፒ(copy) በማድረግ ከታች ባለው Verify Your Payment ማስገቢያ ላይ ፔስት(paste) በማድረግ Verify & add funds ይጫኑ',
 ];
 
-export default function WalletScreen({ me, token, refreshMe }) {
+export default function WalletScreen({ me, token, refreshMe, onDepositBonus }) {
   const [method, setMethod] = useState(() => {
     const configured = me?.config?.depositAccounts;
     return configured?.telebirr ? 'telebirr' : configured?.cbe ? 'cbe' : 'telebirr';
@@ -30,6 +30,9 @@ export default function WalletScreen({ me, token, refreshMe }) {
   const [loading, setLoading] = useState(true);
   const toast = useToast();
   const accounts = me?.config?.depositAccounts || {};
+  const depositBonus = me?.config?.depositBonus || {};
+  const depositBonusPercent = Number(depositBonus.percent) || 0;
+  const depositBonusOn = Boolean(depositBonus.enabled) && depositBonusPercent > 0;
   const methods = [
     {
       id: 'telebirr',
@@ -102,6 +105,9 @@ export default function WalletScreen({ me, token, refreshMe }) {
       setMessage(result);
       if (result.status === 'verified') {
         toast(`${etb(result.amount)} ETB added to your balance.`);
+        if (Number(result.bonus) > 0) {
+          onDepositBonus?.({ bonus: result.bonus, percent: result.bonusPercent, depositAmount: result.amount });
+        }
         setLink('');
         await refreshMe();
         await load();
@@ -148,6 +154,21 @@ export default function WalletScreen({ me, token, refreshMe }) {
           <h3>Deposit</h3>
           <span className="badge">Instant Verification</span>
         </div>
+
+        {depositBonusOn ? (
+          <div className="deposit-bonus-banner">
+            <span className="deposit-bonus-gift" aria-hidden="true">
+              🎁
+            </span>
+            <div>
+              <strong>+{depositBonusPercent}% deposit bonus</strong>
+              <p>
+                Every verified deposit gets {depositBonusPercent}% extra as play-only bonus. It buys cards but
+                cannot be withdrawn.
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         <div className="method-cards">
           {methods.map((item) => (

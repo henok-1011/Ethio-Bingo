@@ -19,6 +19,8 @@ function toForm(settings) {
     stake: Number(settings.stake) / 100,
     registrationBonusEnabled: settings.registrationBonusEnabled !== '0',
     registrationBonus: Number(settings.registrationBonus) / 100,
+    depositBonusEnabled: settings.depositBonusEnabled !== '0',
+    depositBonusPercent: Number(settings.depositBonusPercent ?? 20),
     botCount: Number(settings.botCount),
     botAuto: settings.botAuto !== '0',
     waitSeconds: Number(settings.waitSeconds),
@@ -521,6 +523,42 @@ export default function GameControl({ token }) {
           </p>
           <button type="submit" className="btn primary" disabled={saving}>
             {saving ? 'Saving…' : 'Save registration bonus'}
+          </button>
+        </form>
+      </section>
+
+      <section className="panel">
+        <div className="section-title">
+          <h3>Deposit bonus</h3>
+          <span className="badge gold">Automatic · play-only</span>
+        </div>
+        <form className="settings-form" onSubmit={saveSettings}>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={form.depositBonusEnabled}
+              onChange={set('depositBonusEnabled')}
+            />
+            Give a bonus on every verified deposit
+          </label>
+          <label className="field">
+            <span>Bonus percentage of the deposit (%)</span>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              value={form.depositBonusPercent}
+              onChange={set('depositBonusPercent')}
+            />
+          </label>
+          <p className="fine-print">
+            Example: a 100 ETB deposit gives a {Number(form.depositBonusPercent) || 0} ETB bonus. The bonus is
+            credited with the deposit to the player's play-only balance. It can buy cards but cannot be withdrawn.
+            Pending or rejected deposits get no bonus. Untick the box or set 0% to stop bonuses.
+          </p>
+          <button type="submit" className="btn primary" disabled={saving}>
+            {saving ? 'Saving…' : 'Save deposit bonus'}
           </button>
         </form>
       </section>

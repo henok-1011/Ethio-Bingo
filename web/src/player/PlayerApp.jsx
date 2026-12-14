@@ -4,12 +4,14 @@ import { io } from 'socket.io-client';
 import { api } from '../api.js';
 import { haptic, tg } from '../telegram.js';
 import { speakPhrase } from '../voice.js';
+import { playSound } from '../sounds.js';
 import { useToast } from '../components/Toast.jsx';
 import TopBar from './TopBar.jsx';
 import GameScreen from './GameScreen.jsx';
 import WalletScreen from './WalletScreen.jsx';
 import WithdrawScreen from './WithdrawScreen.jsx';
 import StreakWheel from './StreakWheel.jsx';
+import DepositBonusCelebration from './DepositBonusCelebration.jsx';
 import Logo from '../components/Logo.jsx';
 
 const TOKEN_KEY = 'bingo_player_token';
@@ -26,6 +28,7 @@ export default function PlayerApp() {
   const [authError, setAuthError] = useState('');
   const [streak, setStreak] = useState(null);
   const [streakLoading, setStreakLoading] = useState(true);
+  const [depositBonus, setDepositBonus] = useState(null);
   const [voiceOn, setVoiceOn] = useState(() => localStorage.getItem('bingo_voice') !== 'off');
   const toast = useToast();
   const youRef = useRef(null);
@@ -34,6 +37,7 @@ export default function PlayerApp() {
   const authStarted = useRef(false);
   const phoneAsked = useRef(false);
   const claimNoticeAt = useRef(0);
+  const bonusNoticeRef = useRef({ key: '', at: 0 });
 
   youRef.current = you;
   gameRef.current = game;
@@ -53,6 +57,24 @@ export default function PlayerApp() {
       }
     }
   }, []);
+
+  const showDepositBonus = useCallback(
+    (payload) => {
+      const amount = Number(payload?.bonus) || 0;
+      if (amount <= 0) return;
+      const now = Date.now();
+      // The verify response and the socket event can both arrive for the same
+      // deposit; show the celebration once.
+      const key = `${amount}:${payload?.depositAmount || ''}`;
+      if (bonusNoticeRef.current.key === key && now - bonusNoticeRef.current.at < 8000) return;
+      bonusNoticeRef.current = { key, at: now };
+      setDepositBonus({ ...payload, bonus: amount });
+      haptic('success');
+      playSound('win', { volume: 0.5, enabled: voiceOnRef.current });
+      refreshMe();
+    },
+    [refreshMe],
+  );
 
   useEffect(() => {
     if (authStarted.current) return;
@@ -177,6 +199,7 @@ export default function PlayerApp() {
       setMe((prev) => (prev ? { ...prev, announcement: payload } : prev));
     });
     socket.on('balance', () => refreshMe());
+    socket.on('deposit_bonus', showDepositBonus);
     socket.on('streak', (payload) => setStreak(payload));
     socket.on('game:started', () => {
       toast('ቁጥሮች እየተጠሩ ነው። መልካም እድል!');
@@ -207,7 +230,7 @@ export default function PlayerApp() {
       api('/api/game/state', { token }).then((state) => setYou(state.you || null)).catch(() => {});
     });
     return () => socket.disconnect();
-  }, [token, refreshMe, toast, me?.config?.voiceEnabled]);
+  }, [token, refreshMe, toast, showDepositBonus, me?.config?.voiceEnabled]);
 
   const navigate = (next) => {
     setView(next);
@@ -473,11 +496,19 @@ export default function PlayerApp() {
             streakLoading={streakLoading}
           />
         )}
-        {view === 'wallet' && <WalletScreen me={me} token={token} refreshMe={refreshMe} />}
+        {view === 'wallet' && (
+          <WalletScreen
+            me={me}
+            token={token}
+            refreshMe={refreshMe}
+            onDepositBonus={showDepositBonus}
+          />
+        )}
         {view === 'withdraw' && <WithdrawScreen me={me} token={token} refreshMe={refreshMe} />}
       </main>
 
       <StreakWheel streak={streak} sfxOn={voiceOn} onClose={closeStreakWheel} />
+      <DepositBonusCelebration bonus={depositBonus} onClose={() => setDepositBonus(null)} />
 
       <nav className="bottom-nav">
         <button type="button" className={view === 'game' ? 'active' : ''} onClick={() => navigate('game')}>

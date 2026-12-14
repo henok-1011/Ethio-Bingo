@@ -676,6 +676,14 @@ router.put(
         Math.round(parsePositive(body.registrationBonus, 'registration bonus', { min: 0, max: 10000 }) * 100),
       );
     }
+    if (body.depositBonusEnabled !== undefined) {
+      patch.depositBonusEnabled = body.depositBonusEnabled ? '1' : '0';
+    }
+    if (body.depositBonusPercent !== undefined) {
+      patch.depositBonusPercent = String(
+        Math.round(parsePositive(body.depositBonusPercent, 'deposit bonus percent', { min: 0, max: 100 }) * 100) / 100,
+      );
+    }
     if (body.botAuto !== undefined) patch.botAuto = body.botAuto ? '1' : '0';
     if (body.botCount !== undefined) {
       // The same field is the auto-mode ceiling and the exact manual count.
