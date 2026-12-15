@@ -91,6 +91,38 @@ export default function GameControl({ token }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  // Pick up a broadcast that is still sending after a page reload.
+  useEffect(() => {
+    let cancelled = false;
+    api('/api/admin/broadcast/status', { token })
+      .then((data) => {
+        if (!cancelled && data.job) setBroadcastResult((prev) => prev || data.job);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  // A broadcast runs on the server; poll until it finishes so a long send does
+  // not abort the admin request after the 20 second API timeout.
+  const broadcastSending = broadcastResult?.sending === true;
+  const broadcastJobId = broadcastResult?.id || null;
+  useEffect(() => {
+    if (!broadcastSending || !broadcastJobId) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const data = await api('/api/admin/broadcast/status', { token });
+        if (data.job && data.job.id === broadcastJobId) {
+          setBroadcastResult((prev) => (prev ? { ...prev, ...data.job } : prev));
+        }
+      } catch {
+        // Keep polling; a short network error should not hide the result.
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [broadcastSending, broadcastJobId, token]);
+
   // A bot override is a standing selection. Keep the dropdown on "A bot"
   // across reloads and saved settings, and drop back to "No override" when the
   // queue is cleared.
@@ -315,13 +347,17 @@ export default function GameControl({ token }) {
       setBroadcast('');
       setBroadcastImage('');
       setEditingBroadcast(false);
-      toast(
-        editing
-          ? 'Active ad updated.'
-          : result.simulated
-            ? 'Broadcast simulated (no bot token configured).'
-            : `Sent to ${result.sent} users.`,
-      );
+      if (result.status === 'failed') {
+        toast(result.error || 'Broadcast failed.', 'error');
+      } else {
+        toast(
+          editing
+            ? 'Active ad updated.'
+            : result.simulated
+              ? 'Broadcast simulated (no bot token configured).'
+              : `Broadcast started for ${result.total} users.`,
+        );
+      }
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -986,9 +1022,15 @@ export default function GameControl({ token }) {
                   ? 'Active in-app ad deleted. Telegram messages already sent cannot be recalled.'
                   : broadcastResult.edited
                     ? 'Active in-app ad updated. Telegram messages already sent were not changed.'
-                    : broadcastResult.simulated
-                      ? `Simulated Broadcast — ${broadcastResult.total} users would receive it. Set TELEGRAM_BOT_TOKEN to send for real.`
-                      : `Delivered: ${broadcastResult.sent} · Failed: ${broadcastResult.failed} · Total: ${broadcastResult.total}`}
+                    : broadcastResult.sending
+                      ? broadcastResult.simulated
+                        ? `Simulated Broadcast — ${broadcastResult.total} users would receive it. Set TELEGRAM_BOT_TOKEN to send for real.`
+                        : `Sending… ${broadcastResult.sent + broadcastResult.failed} / ${broadcastResult.total} (${broadcastResult.sent} delivered, ${broadcastResult.failed} failed)`
+                      : broadcastResult.error
+                        ? `Broadcast failed: ${broadcastResult.error}`
+                        : broadcastResult.simulated
+                          ? `Simulated Broadcast — ${broadcastResult.total} users would receive it. Set TELEGRAM_BOT_TOKEN to send for real.`
+                          : `Delivered: ${broadcastResult.sent} · Failed: ${broadcastResult.failed} · Total: ${broadcastResult.total}`}
               </p>
             )}
           </form>

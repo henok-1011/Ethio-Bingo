@@ -26,7 +26,12 @@ import {
   grantPlayBonuses,
 } from '../wallet.js';
 import { setSetting } from '../settings.js';
-import { broadcastTelegram, requestPhoneFromUser, sendPlayBonusMessages } from '../telegram.js';
+import {
+  getBroadcastJob,
+  requestPhoneFromUser,
+  sendPlayBonusMessages,
+  startBroadcastTelegram,
+} from '../telegram.js';
 import { broadcast } from '../realtime.js';
 import { relayStatus } from '../relay.js';
 import { CHAT_ID_RE, TG_USERNAME_RE } from '../alerts.js';
@@ -728,11 +733,20 @@ router.put(
   }),
 );
 
+router.get(
+  '/broadcast/status',
+  asyncHandler(async (_req, res) => {
+    res.json({ job: getBroadcastJob() });
+  }),
+);
+
 router.post(
   '/broadcast',
   asyncHandler(async (req, res) => {
+    if (getBroadcastJob()?.status === 'sending') {
+      throw new AppError('A broadcast is still sending. Wait for it to finish.');
+    }
     const { text, imageUrl } = parseBroadcast(req.body);
-    const result = await broadcastTelegram(text, req.staff.sid, imageUrl);
     const at = new Date().toISOString();
     await updateSettings(
       { announcementText: text, announcementImage: imageUrl || '', announcementAt: at },
@@ -740,7 +754,9 @@ router.post(
     );
     const announcement = { text, imageUrl, at };
     broadcast('announcement', announcement);
-    res.json({ ...result, announcement });
+    const job = await startBroadcastTelegram(text, req.staff.sid, imageUrl);
+    if (!job) throw new AppError('A broadcast is still sending. Wait for it to finish.');
+    res.json({ ...job, announcement });
   }),
 );
 

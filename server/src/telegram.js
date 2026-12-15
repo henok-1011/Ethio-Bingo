@@ -308,58 +308,131 @@ export async function requestPhoneFromUser(telegramId) {
   return { sent: true, simulated: false };
 }
 
-/**
- * Broadcast an ad / announcement through the Telegram bot. When no bot token is
- * configured the broadcast is recorded as simulated so it can be tested locally.
- */
-export async function broadcastTelegram(text, staffId = null, imageUrl = null) {
-  const users = await prisma.user.findMany({
-    where: { isBanned: false },
-    select: { telegramId: true },
-  });
+const PHOTO_CAPTION_LIMIT = 1024;
+const MESSAGE_LIMIT = 4096;
 
-  let sent = 0;
-  let failed = 0;
-  const photo = imageUrl && /^https?:\/\//i.test(imageUrl) ? imageUrl : null;
-  if (BOT_TOKEN) {
-    for (const user of users) {
-      if (!/^-?\d+$/.test(user.telegramId)) {
-        failed += 1;
-        continue;
-      }
-      try {
-        const method = photo ? 'sendPhoto' : 'sendMessage';
-        const payload = photo
-          ? { chat_id: user.telegramId, photo, caption: text }
-          : { chat_id: user.telegramId, text, disable_web_page_preview: true };
-        const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) sent += 1;
-        else failed += 1;
-      } catch {
-        failed += 1;
-      }
-      await new Promise((r) => setTimeout(r, 40));
-    }
+/**
+ * Send one broadcast message to one Telegram chat. Telegram rejects photo
+ * captions longer than 1024 characters and photos it cannot fetch, so those
+ * cases fall back to one text message with the image link (and its preview).
+ */
+export async function deliverBroadcastMessage(chatId, text, photo = null, fetchImpl = globalThis.fetch) {
+  const call = (method, payload) =>
+    fetchImpl(`${API_BASE}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+  if (photo && text.length <= PHOTO_CAPTION_LIMIT) {
+    const res = await call('sendPhoto', { chat_id: chatId, photo, caption: text });
+    if (res.ok) return true;
+    if (res.status === 403) return false;
   }
 
-  await prisma.adminAction.create({
-    data: {
-      staffId,
-      actionType: 'broadcast',
-      details: JSON.stringify({
-        simulated: !BOT_TOKEN,
-        total: users.length,
-        sent,
-        failed,
-        hasImage: Boolean(photo),
-        text: text.slice(0, 300),
-      }),
-    },
+  const body = photo
+    ? `${text.slice(0, Math.max(0, MESSAGE_LIMIT - photo.length - 2))}\n\n${photo}`
+    : text;
+  const res = await call('sendMessage', {
+    chat_id: chatId,
+    text: String(body).slice(0, MESSAGE_LIMIT),
+    disable_web_page_preview: !photo,
   });
+  return Boolean(res?.ok);
+}
 
-  return { sent, failed, total: users.length, simulated: !BOT_TOKEN };
+let broadcastJob = null;
+
+function broadcastSnapshot() {
+  return broadcastJob ? { ...broadcastJob, sending: broadcastJob.status === 'sending' } : null;
+}
+
+/** Latest broadcast progress, or null when none has run since startup. */
+export function getBroadcastJob() {
+  return broadcastSnapshot();
+}
+
+async function runBroadcast(job, users, text, staffId, photo) {
+  try {
+    if (BOT_TOKEN) {
+      for (const user of users) {
+        if (!/^-?\d+$/.test(String(user.telegramId || ''))) {
+          job.failed += 1;
+          continue;
+        }
+        try {
+          if (await deliverBroadcastMessage(user.telegramId, text, photo)) job.sent += 1;
+          else job.failed += 1;
+        } catch {
+          job.failed += 1;
+        }
+        // Telegram allows about 30 messages per second across chats.
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    }
+    job.status = 'done';
+  } catch (err) {
+    job.status = 'failed';
+    job.error = err.message || 'Broadcast failed';
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    try {
+      await prisma.adminAction.create({
+        data: {
+          staffId,
+          actionType: 'broadcast',
+          details: JSON.stringify({
+            simulated: !BOT_TOKEN,
+            total: users.length,
+            sent: job.sent,
+            failed: job.failed,
+            hasImage: Boolean(photo),
+            text: text.slice(0, 300),
+            error: job.error || undefined,
+          }),
+        },
+      });
+    } catch (err) {
+      console.error('[broadcast] audit log failed:', err.message);
+    }
+  }
+}
+
+/**
+ * Start a broadcast in the background so a long send never times out the admin
+ * request. One broadcast runs at a time; callers check getBroadcastJob() first.
+ * When no bot token is configured the broadcast is recorded as simulated.
+ */
+export async function startBroadcastTelegram(text, staffId = null, imageUrl = null) {
+  if (broadcastJob?.status === 'sending') return null;
+  const job = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    status: 'sending',
+    total: 0,
+    sent: 0,
+    failed: 0,
+    simulated: !BOT_TOKEN,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    error: null,
+  };
+  broadcastJob = job;
+
+  let users;
+  try {
+    users = await prisma.user.findMany({
+      where: { isBanned: false },
+      select: { telegramId: true },
+    });
+  } catch (err) {
+    job.status = 'failed';
+    job.error = err.message || 'Could not load players.';
+    job.finishedAt = new Date().toISOString();
+    return broadcastSnapshot();
+  }
+
+  job.total = users.length;
+  const photo = imageUrl && /^https?:\/\//i.test(imageUrl) ? imageUrl : null;
+  void runBroadcast(job, users, text, staffId, photo);
+  return broadcastSnapshot();
 }
