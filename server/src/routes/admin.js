@@ -39,6 +39,7 @@ import { agentCardCommissionSantim, uniqueReferralCode } from '../agents.js';
 import { referralLinkFor } from './auth.js';
 import { VOICE_DIR } from '../paths.js';
 import { maskName } from '../util.js';
+import { resolveImageUrl } from '../image-url.js';
 
 const router = Router();
 router.use(requireStaff('admin'));
@@ -746,7 +747,8 @@ router.post(
     if (getBroadcastJob()?.status === 'sending') {
       throw new AppError('A broadcast is still sending. Wait for it to finish.');
     }
-    const { text, imageUrl } = parseBroadcast(req.body);
+    const { text, imageUrl: rawImageUrl } = parseBroadcast(req.body);
+    const imageUrl = rawImageUrl ? await resolveImageUrl(rawImageUrl) : null;
     const at = new Date().toISOString();
     await updateSettings(
       { announcementText: text, announcementImage: imageUrl || '', announcementAt: at },
@@ -763,7 +765,8 @@ router.post(
 router.put(
   '/broadcast',
   asyncHandler(async (req, res) => {
-    const { text, imageUrl } = parseBroadcast(req.body);
+    const { text, imageUrl: rawImageUrl } = parseBroadcast(req.body);
+    const imageUrl = rawImageUrl ? await resolveImageUrl(rawImageUrl) : null;
     const at = new Date().toISOString();
     await updateSettings(
       { announcementText: text, announcementImage: imageUrl || '', announcementAt: at },

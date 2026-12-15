@@ -312,9 +312,11 @@ const PHOTO_CAPTION_LIMIT = 1024;
 const MESSAGE_LIMIT = 4096;
 
 /**
- * Send one broadcast message to one Telegram chat. Telegram rejects photo
- * captions longer than 1024 characters and photos it cannot fetch, so those
- * cases fall back to one text message with the image link (and its preview).
+ * Send one broadcast message to one Telegram chat. A short text is the photo
+ * caption. A long text is sent as a second message after the photo, because
+ * Telegram rejects photo captions longer than 1024 characters. If Telegram
+ * cannot fetch the photo, the message falls back to one text message with the
+ * image link.
  */
 export async function deliverBroadcastMessage(chatId, text, photo = null, fetchImpl = globalThis.fetch) {
   const call = (method, payload) =>
@@ -324,9 +326,21 @@ export async function deliverBroadcastMessage(chatId, text, photo = null, fetchI
       body: JSON.stringify(payload),
     });
 
-  if (photo && text.length <= PHOTO_CAPTION_LIMIT) {
-    const res = await call('sendPhoto', { chat_id: chatId, photo, caption: text });
-    if (res.ok) return true;
+  if (photo) {
+    const shortCaption = text.length <= PHOTO_CAPTION_LIMIT;
+    const photoPayload = shortCaption
+      ? { chat_id: chatId, photo, caption: text }
+      : { chat_id: chatId, photo };
+    const res = await call('sendPhoto', photoPayload);
+    if (res.ok) {
+      if (shortCaption) return true;
+      const textRes = await call('sendMessage', {
+        chat_id: chatId,
+        text: text.slice(0, MESSAGE_LIMIT),
+        disable_web_page_preview: true,
+      });
+      return Boolean(textRes?.ok);
+    }
     if (res.status === 403) return false;
   }
 

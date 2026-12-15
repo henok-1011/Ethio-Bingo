@@ -995,8 +995,12 @@ export default function GameControl({ token }) {
               <input
                 value={broadcastImage}
                 onChange={(event) => setBroadcastImage(event.target.value)}
-                placeholder="https://…/banner.jpg"
+                placeholder="https://i.ibb.co/…/banner.png"
               />
+              <small className="fine-print">
+                Use a direct image link, or an ImgBB share link like https://ibb.co/… (it is converted to the image
+                link).
+              </small>
             </label>
             {broadcastImage ? (
               <img className="broadcast-preview" src={broadcastImage} alt="Broadcast preview" />

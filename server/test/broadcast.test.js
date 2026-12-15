@@ -6,6 +6,7 @@ const { deliverBroadcastMessage, getBroadcastJob, startBroadcastTelegram } = awa
   '../src/telegram.js'
 );
 const { prisma } = await import('../src/db.js');
+const { resolveImageUrl } = await import('../src/image-url.js');
 
 test('a short photo broadcast uses sendPhoto with the text as caption', async () => {
   const calls = [];
@@ -27,7 +28,7 @@ test('a short photo broadcast uses sendPhoto with the text as caption', async ()
   assert.equal(calls[0].body.caption, 'Hello players');
 });
 
-test('a long photo broadcast falls back to one text message with the image link', async () => {
+test('a long photo broadcast sends the photo first and then the text', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push({ url, body: JSON.parse(init.body) });
@@ -42,10 +43,28 @@ test('a long photo broadcast falls back to one text message with the image link'
     fetchImpl,
   );
   assert.equal(ok, true);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /\/sendMessage$/);
-  assert.equal(calls[0].body.text, `${text}\n\nhttps://example.com/ad.jpg`);
-  assert.equal(calls[0].body.disable_web_page_preview, false);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /\/sendPhoto$/);
+  assert.equal(calls[0].body.photo, 'https://example.com/ad.jpg');
+  assert.equal(calls[0].body.caption, undefined);
+  assert.match(calls[1].url, /\/sendMessage$/);
+  assert.equal(calls[1].body.text, text);
+  assert.equal(calls[1].body.disable_web_page_preview, true);
+});
+
+test('a long photo broadcast falls back to a text link if the photo is rejected', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    return calls.length === 1 ? { ok: false, status: 400 } : { ok: true, status: 200 };
+  };
+  const text = 'x'.repeat(1500);
+
+  const ok = await deliverBroadcastMessage('12345', text, 'https://example.com/ad.jpg', fetchImpl);
+  assert.equal(ok, true);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].url, /\/sendMessage$/);
+  assert.match(calls[1].body.text, /https:\/\/example\.com\/ad\.jpg$/);
 });
 
 test('a rejected photo falls back to a text message', async () => {
@@ -66,6 +85,27 @@ test('a rejected photo falls back to a text message', async () => {
   assert.match(calls[0].url, /\/sendPhoto$/);
   assert.match(calls[1].url, /\/sendMessage$/);
   assert.match(calls[1].body.text, /https:\/\/example\.com\/ad\.jpg$/);
+});
+
+test('an image page link is converted to its direct image link', async () => {
+  const page = '<html><head><meta property="og:image" content="https://i.ibb.co/abc/ad.png" /></head></html>';
+  const fetchImpl = async () => ({
+    ok: true,
+    url: 'https://ibb.co/NdGLBTY6',
+    headers: { get: (name) => (name === 'content-type' ? 'text/html; charset=utf-8' : null) },
+    text: async () => page,
+  });
+  assert.equal(await resolveImageUrl('https://ibb.co/NdGLBTY6', fetchImpl), 'https://i.ibb.co/abc/ad.png');
+});
+
+test('a direct image link is kept as it is', async () => {
+  let called = false;
+  const fetchImpl = async () => {
+    called = true;
+    return { ok: true, url: 'https://i.ibb.co/abc/ad.png', headers: { get: () => 'image/png' } };
+  };
+  assert.equal(await resolveImageUrl('https://i.ibb.co/abc/ad.png', fetchImpl), 'https://i.ibb.co/abc/ad.png');
+  assert.equal(called, true);
 });
 
 test('a blocked player is a failed delivery without a second attempt', async () => {
