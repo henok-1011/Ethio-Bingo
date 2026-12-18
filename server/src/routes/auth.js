@@ -11,7 +11,8 @@ import {
   startParamFromInitData,
   requireStaff,
 } from '../auth.js';
-import { linkReferral } from '../agents.js';
+import { linkReferral, referralLinkFor } from '../agents.js';
+export { referralLinkFor };
 import { createRegisteredUser } from '../registration-bonus.js';
 import { sendRegistrationBonusMessage } from '../telegram.js';
 
@@ -63,13 +64,6 @@ function publicUser(user) {
     hasPlayed: user.hasPlayed,
     isBanned: user.isBanned,
   };
-}
-
-export function referralLinkFor(code) {
-  const bot = process.env.TELEGRAM_BOT_USERNAME;
-  const base = process.env.PUBLIC_URL || 'http://localhost:5173';
-  if (bot) return `https://t.me/${bot.replace(/^@/, '')}?start=${code}`;
-  return `${base}?start=${code}`;
 }
 
 router.post(

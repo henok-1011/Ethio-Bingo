@@ -2,6 +2,14 @@ import { prisma } from './db.js';
 import { emitToUser } from './realtime.js';
 import { getSettings } from './settings.js';
 
+/** Referral link always points at the Telegram bot with the agent's unique start code. */
+export function referralLinkFor(code) {
+  const bot = process.env.TELEGRAM_BOT_USERNAME;
+  const base = process.env.PUBLIC_URL || 'http://localhost:5173';
+  if (bot) return `https://t.me/${bot.replace(/^@/, '')}?start=${code}`;
+  return `${base}?start=${code}`;
+}
+
 /** Default per-card agent commission (0.50 ETB), used until an admin changes it. */
 export const DEFAULT_AGENT_CARD_COMMISSION_SANTIM = 50;
 

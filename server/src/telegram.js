@@ -1,6 +1,7 @@
 import { prisma } from './db.js';
 import { linkReferral } from './agents.js';
 import { createRegisteredUser, playBonusText, registrationBonusText } from './registration-bonus.js';
+import { agentMenuWelcome, clearAgentDraft, handleAgentBotMessage } from './agent-bot.js';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
@@ -141,8 +142,24 @@ async function registerStartUser(from, startParam) {
   return { user, bonus };
 }
 
+async function sendAgentMenuIfAgent(chatId, telegramId, chatType) {
+  if (chatType && chatType !== 'private') return;
+  try {
+    const welcome = await agentMenuWelcome(telegramId);
+    if (!welcome) return;
+    await telegramApi('sendMessage', {
+      chat_id: chatId,
+      disable_web_page_preview: true,
+      ...welcome,
+    });
+  } catch (err) {
+    console.error('[telegram] agent menu failed', err.message);
+  }
+}
+
 async function handleStart(message) {
   const chatId = message.chat.id;
+  clearAgentDraft(chatId);
   const startParam = String(message.text || '').split(/\s+/)[1]?.trim() || '';
   if (startParam) pendingReferrals.set(chatId, startParam);
 
@@ -153,6 +170,7 @@ async function handleStart(message) {
       text: `እንኳን ደህና መጡ ወደ Ethio Bingo! 🎱\n\nWelcome back to Ethio Bingo!`,
       reply_markup: openAppMarkup(startParam),
     });
+    await sendAgentMenuIfAgent(chatId, String(message.from.id), message.chat?.type);
     return;
   }
 
@@ -181,6 +199,7 @@ async function handleStart(message) {
 async function handleContact(message) {
   const chatId = message.chat.id;
   const telegramId = String(message.from.id);
+  clearAgentDraft(chatId);
   const phone = cleanPhone(message.contact?.phone_number);
 
   let user = await prisma.user.findUnique({ where: { telegramId } });
@@ -225,6 +244,8 @@ async function handleContact(message) {
     reply_markup: openAppMarkup(startParam),
   });
 
+  await sendAgentMenuIfAgent(chatId, telegramId, message.chat?.type);
+
   if (bonus > 0) {
     await sendRegistrationBonusMessage({
       telegramId: user.telegramId,
@@ -243,9 +264,35 @@ async function handleUpdate(update) {
   }
   const text = String(message.text || '');
   if (text.startsWith('/start')) {
+    clearAgentDraft(message.chat?.id);
     await handleStart(message);
-  } else if (text.startsWith('/myid')) {
+    return;
+  }
+  if (text.startsWith('/myid')) {
     await handleMyId(message);
+    return;
+  }
+  if (!text) return;
+
+  let result;
+  try {
+    result = await handleAgentBotMessage(message);
+  } catch (err) {
+    console.error('[telegram] agent menu failed', err.message);
+    return;
+  }
+  if (!result?.handled) return;
+  for (const reply of result.replies || []) {
+    try {
+      await telegramApi('sendMessage', {
+        chat_id: message.chat.id,
+        text: String(reply.text || '').slice(0, 4000),
+        disable_web_page_preview: true,
+        ...(reply.reply_markup ? { reply_markup: reply.reply_markup } : {}),
+      });
+    } catch (err) {
+      console.error('[telegram] agent reply failed', err.message);
+    }
   }
 }
 
