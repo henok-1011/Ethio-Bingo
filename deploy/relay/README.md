@@ -24,13 +24,13 @@ the admins in the alert list get a Telegram message.
 
 ## 1. Set the key on the server
 
-In the Render dashboard → your service → **Environment**, add:
+In the Railway dashboard → your service → **Variables**, add:
 
 | Key | Value |
 |---|---|
 | `RELAY_KEY` | A long random secret, at least 24 characters. Use the same value on the phone. |
 
-Save. Render redeploys the app.
+Save. The server restarts and loads the new key.
 
 ## 2. Install the apps
 
@@ -53,8 +53,10 @@ curl -fsSL https://raw.githubusercontent.com/henok-1011/Ethio-Bingo/main/deploy/
 ```
 
 It asks for the server address and the relay key, installs everything, checks
-the key with the server, starts the relay and sets it to start at boot. Then
-skip to step 5. Steps 3b and 4 below do the same by hand.
+the key with the server, starts the relay and sets it to start at boot. Enter
+the base address only, for example `https://your-app.up.railway.app` (the
+installer removes paths such as `/admin`). Then skip to step 5. Steps 3b and 4
+below do the same by hand.
 
 ## 3b. Install the relay by hand
 
@@ -88,7 +90,7 @@ mkdir -p ~/.termux/boot
 cat > ~/.termux/boot/start-relay.sh <<'EOF'
 #!/data/data/com.termux/files/usr/bin/sh
 termux-wake-lock
-export RELAY_SERVER="https://YOUR-APP.onrender.com"
+export RELAY_SERVER="https://YOUR-APP.up.railway.app"
 export RELAY_KEY="THE-SAME-KEY-AS-ON-RENDER"
 cd ~/relay
 while true; do
@@ -127,8 +129,10 @@ runs; that is expected.
 
 | Log line | Fix |
 |---|---|
-| `the server rejected RELAY_KEY` | The key on the phone and on Render differ. |
+| `the server rejected RELAY_KEY` | The key on the phone and on the server differ. |
 | `server unreachable` | The phone has no internet, or `RELAY_SERVER` is wrong. |
+| `server answered with a web page` | Use the base server address only, without `/admin`. |
+| `CANNOT LINK EXECUTABLE "node": library "libcrypto.so.4" not found` | Termux is out of date after its OpenSSL update. Run `pkg update && pkg upgrade && pkg install openssl nodejs`, then run the installer again. |
 | `attempt 1 failed: TimeoutError` | Telebirr is slow; the server re-checks the deposit later. |
 
 Clear the log if it gets large: `: > ~/relay/relay.log`

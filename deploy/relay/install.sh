@@ -26,24 +26,46 @@ if [ -z "$KEY" ]; then
   read -r KEY
 fi
 SERVER=$(printf '%s' "$SERVER" | tr -d ' \r\n')
-SERVER="${SERVER%/}"
 KEY=$(printf '%s' "$KEY" | tr -d ' \r\n')
 
 case "$SERVER" in
   https://*) ;;
   *) echo "The server address must start with https://"; exit 1 ;;
 esac
+# Keep only the base address. Remove paths such as /admin and trailing slashes.
+SERVER_HOST="${SERVER#https://}"
+SERVER_HOST="${SERVER_HOST%%[/?#]*}"
+if [ -z "$SERVER_HOST" ]; then
+  echo "The server address is not valid."
+  exit 1
+fi
+SERVER="https://$SERVER_HOST"
 if [ "${#KEY}" -lt 24 ]; then
   echo "The relay key looks too short. Copy the whole key and run this again."
   exit 1
 fi
+echo "Server address: $SERVER"
 
 echo ""
 echo "1/4 Installing Node.js (this can take a few minutes)..."
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-apt-get -y -o Dpkg::Options::=--force-confnew upgrade || true
-apt-get -y -o Dpkg::Options::=--force-confnew install nodejs
+pkg update -y
+# A full upgrade keeps OpenSSL and Node.js library versions in sync.
+pkg upgrade -y || true
+pkg install -y openssl nodejs || true
+if ! node --version >/dev/null 2>&1; then
+  echo "Node.js has missing libraries. Repairing OpenSSL and Node.js..."
+  pkg install -y openssl || true
+  yes | pkg upgrade -y || true
+  yes | pkg reinstall openssl nodejs || true
+fi
+if ! node --version >/dev/null 2>&1; then
+  echo "Node.js still cannot start."
+  echo "Run: pkg update && pkg upgrade && pkg install openssl nodejs"
+  echo "If it still fails, install Termux from F-Droid (not Google Play), then run this installer again."
+  exit 1
+fi
+echo "Node.js $(node --version) is ready."
 
 echo ""
 echo "2/4 Downloading the relay..."
@@ -52,11 +74,18 @@ curl -fsSL -o "$HOME/relay/relay.mjs" "$REPO_RAW/relay.mjs"
 
 echo ""
 echo "3/4 Checking the server and key..."
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "x-relay-key: $KEY" "$SERVER/api/relay/next?wait=1" || true)
+CHECK=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H "x-relay-key: $KEY" "$SERVER/api/relay/next?wait=1" || true)
+CODE="${CHECK%% *}"
+CONTENT_TYPE="${CHECK#* }"
 case "$CODE" in
-  200|204) echo "OK: the server accepted the key." ;;
-  401) echo "The server rejected the key. It must be exactly the RELAY_KEY set on Render."; exit 1 ;;
-  404) echo "The relay is not switched on at the server yet (RELAY_KEY is missing on Render, or the update is not deployed)."; exit 1 ;;
+  204) echo "OK: the server accepted the key." ;;
+  200)
+    case "$CONTENT_TYPE" in
+      application/json*) echo "OK: the server accepted the key." ;;
+      *) echo "The server answered with a web page instead of the relay. Use the base address only, for example https://your-app.up.railway.app (no /admin)."; exit 1 ;;
+    esac ;;
+  401) echo "The server rejected the key. It must be exactly the RELAY_KEY set on the server."; exit 1 ;;
+  404) echo "The relay is not switched on at the server yet (RELAY_KEY is missing on the server, or the update is not deployed)."; exit 1 ;;
   *) echo "Could not reach the server (answer: $CODE). Check the address and the internet connection."; exit 1 ;;
 esac
 
@@ -77,9 +106,10 @@ echo ""
 echo "4/4 Starting the relay..."
 pkill -f start-relay.sh 2>/dev/null || true
 pkill -f relay.mjs 2>/dev/null || true
+: > "$HOME/relay/relay.log"
 nohup sh "$BOOT_SCRIPT" >/dev/null 2>&1 &
 sleep 3
-tail -n 3 "$HOME/relay/relay.log" 2>/dev/null || true
+tail -n 5 "$HOME/relay/relay.log" 2>/dev/null || true
 
 echo ""
 echo "Done. The relay is running and will start by itself after the phone restarts."

@@ -5,17 +5,24 @@
 // opens each one from here, and sends the page back. It only makes outgoing
 // requests, so it works on any Wi-Fi or mobile data without router setup.
 //
-//   RELAY_SERVER=https://your-app.onrender.com RELAY_KEY=... node relay.mjs
+//   RELAY_SERVER=https://your-app.up.railway.app RELAY_KEY=... node relay.mjs
 //
 // Needs Node.js 18 or newer (Termux: pkg install nodejs). No other packages.
 
-const SERVER = String(process.env.RELAY_SERVER || '').replace(/\/+$/, '');
+const RAW_SERVER = String(process.env.RELAY_SERVER || '').trim();
+let SERVER = '';
+try {
+  const parsed = new URL(RAW_SERVER);
+  if (parsed.protocol === 'https:' || parsed.protocol === 'http:') SERVER = parsed.origin;
+} catch {
+  // handled below
+}
 const KEY = String(process.env.RELAY_KEY || '').trim();
 const ALLOWED_HOST = 'transactioninfo.ethiotelecom.et';
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_BODY = 900_000;
 
-if (!/^https?:\/\//.test(SERVER) || KEY.length < 24) {
+if (!SERVER || KEY.length < 24) {
   console.error('Set RELAY_SERVER (https://...) and RELAY_KEY (the same value as on the server).');
   process.exit(1);
 }
@@ -92,7 +99,13 @@ async function main() {
       }
       if (!res.ok) throw new Error(`server answered HTTP ${res.status}`);
       failures = 0;
-      const job = await res.json();
+      const text = await res.text();
+      let job;
+      try {
+        job = JSON.parse(text);
+      } catch {
+        throw new Error('server answered with a web page, not the relay. Use the base address only, without /admin.');
+      }
       // Do not wait: keep polling while this receipt opens.
       handle(job).catch((err) => log('could not report result:', err.message));
     } catch (err) {
