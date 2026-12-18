@@ -7,6 +7,7 @@ process.env.PUBLIC_URL = process.env.PUBLIC_URL || 'https://bingo.test';
 const { prisma } = await import('../src/db.js');
 const {
   AGENT_DENIED_TEXT,
+  AGENT_LINK_PROMPT_TEXT,
   AGENT_MENU,
   agentMenuKeyboard,
   clearAgentDraft,
@@ -98,12 +99,19 @@ test('non-agents, inactive agents and banned agents are denied the bot menu', as
   const inactive = await makeAgent({ isActive: false });
   const banned = await makeAgent({ isBanned: true });
   try {
-    for (const telegramId of [player.telegramId, inactive.telegramId, banned.telegramId]) {
+    const playerStart = await send(player.telegramId, '/agent');
+    assert.equal(playerStart.handled, true);
+    assert.equal(playerStart.replies[0].text, AGENT_LINK_PROMPT_TEXT);
+    assert.equal(playerStart.replies[0].reply_markup.keyboard[0][0].request_contact, true);
+
+    for (const telegramId of [inactive.telegramId, banned.telegramId]) {
       const start = await send(telegramId, '/agent');
       assert.equal(start.handled, true);
       assert.equal(start.replies[0].text, AGENT_DENIED_TEXT);
       assert.equal(start.replies[0].reply_markup, undefined);
+    }
 
+    for (const telegramId of [player.telegramId, inactive.telegramId, banned.telegramId]) {
       for (const label of Object.values(AGENT_MENU)) {
         const result = await send(telegramId, label);
         assert.equal(result.handled, true);

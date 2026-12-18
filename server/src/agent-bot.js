@@ -28,6 +28,11 @@ const MENU_ACTIONS = new Map([
 ]);
 
 export const AGENT_DENIED_TEXT = '🔒 ይህ አገልግሎት ለኤጀንቶች ብቻ ነው።';
+export const AGENT_LINK_PROMPT_TEXT =
+  '🔒 ይህ አገልግሎት ለኤጀንቶች ብቻ ነው።\n\n' +
+  'የኤጀንት መለያ ካለዎት፣ ከታች ያለውን አዝራር ተጭነው የተመዘገበውን የስልክ ቁጥርዎን ያጋሩ።';
+
+const SHARE_PHONE_LABEL = '📱 ስልክ ቁጥር አጋራ';
 const CANCEL_WORDS = new Set(['ይቅር', 'ሰርዝ', 'cancel', 'ተው']);
 const CONFIRM_WORDS = new Set(['አረጋግጥ', 'አረጋግጡ', 'confirm', 'yes', 'እወ', 'እሺ']);
 
@@ -51,6 +56,8 @@ const STATUS_AM = {
 
 // chatId -> { step, amountSantim, bank, accountNumber, accountName }
 const drafts = new Map();
+// Chats that asked to link an agent account and wait for a contact share.
+const pendingAgentLinks = new Set();
 
 const pad2 = (value) => String(value).padStart(2, '0');
 
@@ -578,6 +585,27 @@ export function clearAgentDraft(chatId) {
   drafts.delete(String(chatId));
 }
 
+export function agentLinkKeyboard() {
+  return {
+    keyboard: [[{ text: SHARE_PHONE_LABEL, request_contact: true }]],
+    resize_keyboard: true,
+    one_time_keyboard: true,
+  };
+}
+
+export function markAgentLinkPending(chatId) {
+  if (chatId === undefined || chatId === null) return;
+  pendingAgentLinks.add(String(chatId));
+}
+
+export function takeAgentLinkPending(chatId) {
+  if (chatId === undefined || chatId === null) return false;
+  const key = String(chatId);
+  const pending = pendingAgentLinks.has(key);
+  pendingAgentLinks.delete(key);
+  return pending;
+}
+
 /**
  * Handles one incoming message for the agent menu, or returns
  * { handled: false, replies: [] } when the message is not for the agent bot.
@@ -600,6 +628,20 @@ export async function handleAgentBotMessage(message) {
   const identity = await findActiveAgent(String(from.id));
   if (!identity) {
     drafts.delete(chatId);
+    if (isAgentCommand) {
+      const existing = await prisma.user.findUnique({
+        where: { telegramId: String(from.id) },
+        include: { agent: true },
+      });
+      if (existing?.isBanned || (existing?.agent && !existing.agent.isActive)) {
+        return { handled: true, replies: [{ text: AGENT_DENIED_TEXT }] };
+      }
+      markAgentLinkPending(chatId);
+      return {
+        handled: true,
+        replies: [{ text: AGENT_LINK_PROMPT_TEXT, reply_markup: agentLinkKeyboard() }],
+      };
+    }
     return { handled: true, replies: [{ text: AGENT_DENIED_TEXT }] };
   }
   const { agent, user } = identity;

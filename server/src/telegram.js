@@ -1,7 +1,14 @@
 import { prisma } from './db.js';
 import { linkReferral } from './agents.js';
 import { createRegisteredUser, playBonusText, registrationBonusText } from './registration-bonus.js';
-import { agentMenuWelcome, clearAgentDraft, handleAgentBotMessage } from './agent-bot.js';
+import {
+  AGENT_DENIED_TEXT,
+  agentMenuWelcome,
+  clearAgentDraft,
+  handleAgentBotMessage,
+  takeAgentLinkPending,
+} from './agent-bot.js';
+import { linkAgentByVerifiedPhone } from './agent-linking.js';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
@@ -143,17 +150,19 @@ async function registerStartUser(from, startParam) {
 }
 
 async function sendAgentMenuIfAgent(chatId, telegramId, chatType) {
-  if (chatType && chatType !== 'private') return;
+  if (chatType && chatType !== 'private') return false;
   try {
     const welcome = await agentMenuWelcome(telegramId);
-    if (!welcome) return;
+    if (!welcome) return false;
     await telegramApi('sendMessage', {
       chat_id: chatId,
       disable_web_page_preview: true,
       ...welcome,
     });
+    return true;
   } catch (err) {
     console.error('[telegram] agent menu failed', err.message);
+    return false;
   }
 }
 
@@ -201,6 +210,12 @@ async function handleContact(message) {
   const telegramId = String(message.from.id);
   clearAgentDraft(chatId);
   const phone = cleanPhone(message.contact?.phone_number);
+  const contactUserId = message.contact?.user_id;
+  const ownsContact =
+    contactUserId !== undefined &&
+    contactUserId !== null &&
+    String(contactUserId) === telegramId;
+  const linkPending = takeAgentLinkPending(chatId);
 
   let user = await prisma.user.findUnique({ where: { telegramId } });
   let bonus = 0;
@@ -230,6 +245,14 @@ async function handleContact(message) {
     pendingReferrals.delete(chatId);
   }
 
+  if (ownsContact && phone) {
+    try {
+      await linkAgentByVerifiedPhone({ telegramId, phone, from: message.from });
+    } catch (err) {
+      console.error('[telegram] agent link failed', err.message);
+    }
+  }
+
   await telegramApi('sendMessage', {
     chat_id: chatId,
     text: '✅ ስልክ ቁጥርዎ ተመዝግቧል።',
@@ -244,7 +267,13 @@ async function handleContact(message) {
     reply_markup: openAppMarkup(startParam),
   });
 
-  await sendAgentMenuIfAgent(chatId, telegramId, message.chat?.type);
+  const menuSent = await sendAgentMenuIfAgent(chatId, telegramId, message.chat?.type);
+  if (linkPending && !menuSent) {
+    await telegramApi('sendMessage', {
+      chat_id: chatId,
+      text: AGENT_DENIED_TEXT,
+    }).catch((err) => console.error('[telegram] agent deny message failed', err.message));
+  }
 
   if (bonus > 0) {
     await sendRegistrationBonusMessage({
@@ -255,7 +284,7 @@ async function handleContact(message) {
   }
 }
 
-async function handleUpdate(update) {
+export async function handleUpdate(update) {
   const message = update.message;
   if (!message || !message.from) return;
   if (message.contact) {
