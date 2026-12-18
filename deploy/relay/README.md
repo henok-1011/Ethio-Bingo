@@ -134,5 +134,6 @@ runs; that is expected.
 | `server answered with a web page` | Use the base server address only, without `/admin`. |
 | `CANNOT LINK EXECUTABLE "node": library "libcrypto.so.4" not found` | Termux is out of date after its OpenSSL update. Run `pkg update && pkg upgrade && pkg install openssl nodejs`, then run the installer again. |
 | `attempt 1 failed: TimeoutError` | Telebirr is slow; the server re-checks the deposit later. |
+| The installer stops at a percent (for example 7%) | The Termux download is stuck. Press Ctrl+C, run `termux-change-repo`, choose another mirror, then run the installer again. Keep Termux open and the screen on. |
 
 Clear the log if it gets large: `: > ~/relay/relay.log`

@@ -47,34 +47,49 @@ fi
 echo "Server address: $SERVER"
 
 echo ""
-echo "1/4 Installing Node.js (this can take a few minutes)..."
-export DEBIAN_FRONTEND=noninteractive
-pkg update -y
-# A full upgrade keeps OpenSSL and Node.js library versions in sync.
-pkg upgrade -y || true
-pkg install -y openssl nodejs || true
-if ! node --version >/dev/null 2>&1; then
-  echo "Node.js has missing libraries. Repairing OpenSSL and Node.js..."
-  pkg install -y openssl || true
-  yes | pkg upgrade -y || true
-  yes | pkg reinstall openssl nodejs || true
+if node --version >/dev/null 2>&1; then
+  echo "1/4 Node.js $(node --version) is already installed."
+else
+  echo "1/4 Installing Node.js (this can take a few minutes)..."
+  export DEBIAN_FRONTEND=noninteractive
+  # Finish a package step that was stopped before.
+  dpkg --configure -a </dev/null || true
+  # Do not wait forever on a question: read from /dev/null and force config defaults.
+  APT_OPTS="-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Acquire::Retries=3 -o Acquire::https::Timeout=30 -o Acquire::http::Timeout=30 -o DPkg::Lock::Timeout=120"
+  echo "Updating the package list..."
+  # shellcheck disable=SC2086
+  apt-get $APT_OPTS update </dev/null || true
+  # Upgrade only OpenSSL and Node.js. A full upgrade is large and slow.
+  echo "Installing OpenSSL and Node.js..."
+  # shellcheck disable=SC2086
+  apt-get $APT_OPTS install openssl nodejs </dev/null || true
+  if ! node --version >/dev/null 2>&1; then
+    echo "Node.js has missing libraries. Repairing OpenSSL and Node.js..."
+    # shellcheck disable=SC2086
+    apt-get $APT_OPTS update </dev/null || true
+    # shellcheck disable=SC2086
+    apt-get $APT_OPTS install --reinstall openssl nodejs </dev/null || true
+  fi
+  if ! node --version >/dev/null 2>&1; then
+    echo "Node.js still cannot start."
+    echo "Run these commands by hand:"
+    echo "  termux-change-repo    (choose another mirror if a download stops)"
+    echo "  pkg update && pkg install openssl nodejs"
+    echo "Then run this installer again."
+    echo "If it still fails, install Termux from F-Droid (not Google Play), then run this installer again."
+    exit 1
+  fi
+  echo "Node.js $(node --version) is ready."
 fi
-if ! node --version >/dev/null 2>&1; then
-  echo "Node.js still cannot start."
-  echo "Run: pkg update && pkg upgrade && pkg install openssl nodejs"
-  echo "If it still fails, install Termux from F-Droid (not Google Play), then run this installer again."
-  exit 1
-fi
-echo "Node.js $(node --version) is ready."
 
 echo ""
 echo "2/4 Downloading the relay..."
 mkdir -p "$HOME/relay" "$HOME/.termux/boot"
-curl -fsSL -o "$HOME/relay/relay.mjs" "$REPO_RAW/relay.mjs"
+curl -fsSL --retry 3 --connect-timeout 20 -o "$HOME/relay/relay.mjs" "$REPO_RAW/relay.mjs"
 
 echo ""
 echo "3/4 Checking the server and key..."
-CHECK=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H "x-relay-key: $KEY" "$SERVER/api/relay/next?wait=1" || true)
+CHECK=$(curl -s --max-time 30 -o /dev/null -w '%{http_code} %{content_type}' -H "x-relay-key: $KEY" "$SERVER/api/relay/next?wait=1" || true)
 CODE="${CHECK%% *}"
 CONTENT_TYPE="${CHECK#* }"
 case "$CODE" in
