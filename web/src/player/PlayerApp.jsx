@@ -537,7 +537,7 @@ export default function PlayerApp() {
             <iframe
               className="fish-frame"
               title="Ethio Fish"
-              src="/fish/game.html?v=24"
+              src="/fish/game.html?v=25"
               allow="autoplay; fullscreen; gamepad"
             />
           </div>

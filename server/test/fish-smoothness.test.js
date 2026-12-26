@@ -307,3 +307,110 @@ test('jitter bursts up to 6 shots succeed while sustained rapid spam is rate-lim
     await prisma.$disconnect();
   }
 });
+
+test('socket credit RPC fuses session flush and atomic credit move in one DB transaction without losing buffered rows', async () => {
+  await loadFishSettings();
+  const user = await makeUser(50000, 100);
+  const server = http.createServer();
+  const io = new SocketServer(server, { transports: ['websocket'] });
+  const origTx = prisma.$transaction.bind(prisma);
+  let sock = null;
+  let txCount = 0;
+
+  try {
+    await attach(io.of('/fish'));
+    await new Promise((res) => server.listen(0, '127.0.0.1', res));
+    const { port } = server.address();
+    sock = ioc(`http://127.0.0.1:${port}/fish`, {
+      auth: { token: signPlayer(user.id) },
+      transports: ['websocket'],
+      reconnection: false,
+    });
+    const init = await new Promise((res, rej) => { sock.once('init', res); sock.once('connect_error', rej); });
+    assert.equal(init.balance, 100);
+    assert.equal(init.accountBalance, 50000);
+
+    const joined = await new Promise((res) => sock.emit('join', { mode: 'solo' }, res));
+    assert.equal(joined.ok, true);
+
+    // Track balance push events
+    const balEvents = [];
+    sock.on('balance', (d) => balEvents.push(d));
+
+    // Buffer live bet and win in RAM before credit move (DB stays at 100)
+    assert.equal(sessionBet(user.id, 10).ok, true);
+    sessionWin(user.id, 50, 'Buffered catch');
+    assert.equal(getLiveFishPoints(user.id), 140);
+    assert.equal((await prisma.user.findUnique({ where: { id: user.id } })).fishPoints, 100);
+
+    prisma.$transaction = async (...args) => {
+      txCount++;
+      return origTx(...args);
+    };
+
+    // Invalid kind rejects cleanly without touching DB
+    const badRes = await new Promise((res) => sock.emit('credit', { kind: 'bad', requestId: 'bad-req' }, res));
+    assert.equal(Boolean(badRes.error), true);
+    assert.equal(txCount, 0);
+
+    // +100 via WebSocket 'credit' RPC fuses buffered -10/+50 + +100 in a SINGLE $transaction
+    const inReqId = `ws-in-${Date.now()}`;
+    const inRes = await new Promise((res) => sock.emit('credit', { kind: 'in', requestId: inReqId }, res));
+    assert.equal(inRes.ok, true);
+    assert.equal(inRes.moved, 100);
+    assert.equal(inRes.fishPoints, 240);
+    assert.equal(inRes.balance, 40000);
+    assert.equal(inRes.replayed, false);
+    assert.equal(txCount, 1, 'Expected session flush + creditIn fused into 1 transaction');
+    assert.equal(getLiveFishPoints(user.id), 240);
+
+    const dbAfterIn = await prisma.user.findUnique({ where: { id: user.id } });
+    assert.equal(dbAfterIn.fishPoints, 240);
+    assert.equal(dbAfterIn.balance, 40000);
+    assert.equal(balEvents.some((e) => e.balance === 240 && e.accountBalance === 40000), true);
+
+    // Subsequent bet before replay must NOT be overwritten when same requestId replays
+    assert.equal(sessionBet(user.id, 20).ok, true);
+    assert.equal(getLiveFishPoints(user.id), 220);
+    const replayRes = await new Promise((res) => sock.emit('credit', { kind: 'in', requestId: inReqId }, res));
+    assert.equal(replayRes.ok, true);
+    assert.equal(replayRes.replayed, true);
+    assert.equal(getLiveFishPoints(user.id), 220);
+
+    // Spend 30 so live=190 (< 200) while DB still=240 (>= 200); -200 must fail and restore buffered rows
+    assert.equal(sessionBet(user.id, 30).ok, true);
+    assert.equal(getLiveFishPoints(user.id), 190);
+    const failOutRes = await new Promise((res) => sock.emit('credit', { kind: 'out', requestId: `ws-out-fail-${Date.now()}` }, res));
+    assert.equal(Boolean(failOutRes.error), true);
+    assert.notEqual(failOutRes.ok, true);
+    assert.equal(getLiveFishPoints(user.id), 190, 'Buffered bets must remain intact after failed credit_out');
+
+    // Add buffered win +60 -> live=250, then -200 in ONE fused transaction -> live=50, balance=60000
+    sessionWin(user.id, 60, 'Big catch');
+    assert.equal(getLiveFishPoints(user.id), 250);
+    txCount = 0;
+    const outRes = await new Promise((res) => sock.emit('credit', { kind: 'out', requestId: `ws-out-ok-${Date.now()}` }, res));
+    assert.equal(outRes.ok, true);
+    assert.equal(outRes.moved, 200);
+    assert.equal(outRes.fishPoints, 50);
+    assert.equal(outRes.balance, 60000);
+    assert.equal(outRes.replayed, false);
+    assert.equal(txCount, 1, 'Expected session flush + creditOut fused into 1 transaction');
+    assert.equal(getLiveFishPoints(user.id), 50);
+
+    const dbFinal = await prisma.user.findUnique({ where: { id: user.id } });
+    assert.equal(dbFinal.fishPoints, 50);
+    assert.equal(dbFinal.balance, 60000);
+
+    const fishTxCount = await prisma.fishTransaction.count({ where: { userId: user.id } });
+    // 2 buffered before in (bet 10, win 50) + 1 credit_in + 3 buffered (bet 20, bet 30, win 60) + 1 credit_out = 7
+    assert.equal(fishTxCount, 7);
+  } finally {
+    prisma.$transaction = origTx;
+    sock?.disconnect();
+    await shutdownFish();
+    await new Promise((res) => io.close(() => { server.close(); res(); }));
+    await cleanupUser(user.id);
+    await prisma.$disconnect();
+  }
+});

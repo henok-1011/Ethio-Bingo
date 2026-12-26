@@ -199,168 +199,149 @@ function cleanRequestId(value) {
   return key;
 }
 
-// Run a credit move inside one transaction. When the client sends the same
-// request id twice (double tap, retry, flaky network), the first move wins and
-// the second call returns the stored result without moving money again.
-async function runIdempotentCredit(userId, requestId, kind, moveTx) {
+// Execute an idempotent credit-in (+100 ETB) or credit-out (-200 ETB) move
+// fused with any buffered session delta in a single transaction, eliminating
+// separate flush round-trips while keeping DB and in-memory balances exact.
+async function runFusedCreditMove(userId, requestId, kind, move) {
   const key = cleanRequestId(requestId);
-  if (!key) {
-    const fresh = await prisma.$transaction(moveTx);
-    return { fresh, cached: null };
-  }
-  try {
-    return await prisma.$transaction(async (tx) => {
-      const existing = await tx.fishCreditRequest.findUnique({
-        where: { userId_requestId: { userId, requestId: key } },
-      });
-      if (existing) {
-        return { fresh: null, cached: JSON.parse(existing.response) };
+  const santim = move * FISH_POINT_SANTIM;
+  const isIn = kind === 'credit_in';
+
+  const outcome = await withUserWalletLock(userId, async () => {
+    const s = sessions.get(userId);
+    if (!isIn && s) s.creditOutHold += 1;
+    try {
+      if (s) clearFlushTimer(s);
+      const sessDelta = s ? s.queuedDelta : 0;
+      const sessTxs = s ? s.queuedTx : [];
+      if (s) {
+        s.queuedDelta = 0;
+        s.queuedTx = [];
       }
-      const fresh = await moveTx(tx);
-      const cached = { fishPoints: fresh.fishPoints, balance: fresh.balance };
-      await tx.fishCreditRequest.create({
-        data: { userId, requestId: key, kind, response: JSON.stringify(cached) },
-      });
-      return { fresh, cached };
-    });
-  } catch (err) {
-    if (err?.code === 'P2002') {
-      const existing = await prisma.fishCreditRequest.findUnique({
-        where: { userId_requestId: { userId, requestId: key } },
-      });
-      if (existing) return { fresh: null, cached: JSON.parse(existing.response) };
+
+      const executeTx = async () => {
+        try {
+          return await prisma.$transaction(async (tx) => {
+            if (key) {
+              const existing = await tx.fishCreditRequest.findUnique({
+                where: { userId_requestId: { userId, requestId: key } },
+              });
+              if (existing) {
+                if (sessDelta !== 0) {
+                  await tx.user.update({ where: { id: userId }, data: { fishPoints: { increment: sessDelta } } });
+                }
+                if (sessTxs.length) {
+                  await tx.fishTransaction.createMany({ data: sessTxs });
+                }
+                return { fresh: null, cached: JSON.parse(existing.response) };
+              }
+            }
+
+            const where = isIn
+              ? { id: userId, isBanned: false, balance: { gte: santim } }
+              : { id: userId, isBanned: false, fishPoints: { gte: Math.max(0, move - sessDelta) } };
+            const data = isIn
+              ? { balance: { decrement: santim }, fishPoints: { increment: sessDelta + move } }
+              : { balance: { increment: santim }, fishPoints: { increment: sessDelta - move } };
+
+            const updated = await tx.user.updateMany({ where, data });
+            if (updated.count === 0) {
+              const user = await tx.user.findUnique({
+                where: { id: userId },
+                select: { id: true, isBanned: true },
+              });
+              if (!user) throw new AppError('User not found.', 404);
+              if (user.isBanned) throw new AppError('This account is banned.', 403);
+              throw new AppError(
+                isIn
+                  ? `Not enough account balance. You need ${move} ETB in your account.`
+                  : `You need at least ${move} fish credit to move points back to your account.`,
+              );
+            }
+
+            const after = await tx.user.findUnique({
+              where: { id: userId },
+              select: { balance: true, fishPoints: true },
+            });
+
+            const creditFishRow = {
+              userId,
+              type: kind,
+              amount: isIn ? move : -move,
+              balanceAfter: after.fishPoints,
+              note: isIn ? `${move} ETB moved from account to Fish` : `${move} ETB moved from Fish to account`,
+            };
+            const ledgerWrites = [
+              tx.fishTransaction.createMany({ data: [...sessTxs, creditFishRow] }),
+              tx.transaction.create({
+                data: {
+                  userId,
+                  type: isIn ? 'fish_credit' : 'fish_credit_return',
+                  amount: santim,
+                  status: 'completed',
+                  reference: 'fish',
+                  meta: isIn
+                    ? `${move} fish points added (1 point = 1 ETB)`
+                    : `${move} fish points moved back to account (1 point = 1 ETB)`,
+                },
+              }),
+            ];
+            if (key) {
+              ledgerWrites.push(
+                tx.fishCreditRequest.create({
+                  data: { userId, requestId: key, kind, response: JSON.stringify(after) },
+                }),
+              );
+            }
+            await Promise.all(ledgerWrites);
+            return { fresh: after, cached: null };
+          });
+        } catch (err) {
+          if (s && (sessDelta !== 0 || sessTxs.length)) {
+            s.queuedDelta += sessDelta;
+            s.queuedTx = sessTxs.concat(s.queuedTx);
+            scheduleFlush(s, 450);
+          }
+          if (key && err?.code === 'P2002') {
+            await flushSessionLocked(userId);
+            const existing = await prisma.fishCreditRequest.findUnique({
+              where: { userId_requestId: { userId, requestId: key } },
+            });
+            if (existing) return { fresh: null, cached: JSON.parse(existing.response) };
+          }
+          throw err;
+        }
+      };
+
+      const res = await executeTx();
+      if (s && res.fresh) s.available = res.fresh.fishPoints + s.queuedDelta;
+      return res;
+    } finally {
+      if (!isIn && s) s.creditOutHold = Math.max(0, s.creditOutHold - 1);
     }
-    throw err;
-  }
+  });
+
+  if (outcome.fresh) pushAccountBalance(userId, outcome.fresh.balance);
+  const result = outcome.fresh || outcome.cached;
+  return {
+    balance: result.balance,
+    fishPoints: getLiveFishPoints(userId, result.fishPoints),
+    replayed: !outcome.fresh,
+  };
 }
 
 // Move 100 ETB from the player's account balance into Fish credit.
 export async function creditFishIn(userId, points = FISH_CREDIT_IN_POINTS, requestId = null) {
   const move = Number(points);
   if (move !== FISH_CREDIT_IN_POINTS) throw new AppError('Fish credit is added in steps of 100 points.');
-  const santim = move * FISH_POINT_SANTIM;
-
-  const outcome = await withUserWalletLock(userId, async () => {
-    await flushSessionLocked(userId);
-    const res = await runIdempotentCredit(userId, requestId, 'credit_in', async (tx) => {
-      const user = await tx.user.findUnique({ where: { id: userId } });
-      if (!user) throw new AppError('User not found.', 404);
-      if (user.isBanned) throw new AppError('This account is banned.', 403);
-
-      const updated = await tx.user.updateMany({
-        where: { id: userId, balance: { gte: santim } },
-        data: {
-          balance: { decrement: santim },
-          fishPoints: { increment: move },
-        },
-      });
-      if (updated.count === 0) {
-        throw new AppError(`Not enough account balance. You need ${move} ETB in your account.`);
-      }
-      const after = await tx.user.findUnique({
-        where: { id: userId },
-        select: { balance: true, fishPoints: true },
-      });
-      await tx.fishTransaction.create({
-        data: {
-          userId,
-          type: 'credit_in',
-          amount: move,
-          balanceAfter: after.fishPoints,
-          note: `${move} ETB moved from account to Fish`,
-        },
-      });
-      await tx.transaction.create({
-        data: {
-          userId,
-          type: 'fish_credit',
-          amount: santim,
-          status: 'completed',
-          reference: 'fish',
-          meta: `${move} fish points added (1 point = 1 ETB)`,
-        },
-      });
-      return after;
-    });
-    const s = sessions.get(userId);
-    if (s && res.fresh) s.available = res.fresh.fishPoints + s.queuedDelta;
-    return res;
-  });
-
-  if (outcome.fresh) pushAccountBalance(userId, outcome.fresh.balance);
-  const result = outcome.fresh || outcome.cached;
-  return {
-    balance: result.balance,
-    fishPoints: getLiveFishPoints(userId, result.fishPoints),
-    replayed: !outcome.fresh,
-  };
+  return runFusedCreditMove(userId, requestId, 'credit_in', move);
 }
 
 // Move 200 ETB from Fish credit back to the player's account balance.
 export async function creditFishOut(userId, points = FISH_CREDIT_OUT_POINTS, requestId = null) {
   const move = Number(points);
   if (move !== FISH_CREDIT_OUT_POINTS) throw new AppError('Fish credit is taken out in steps of 200 points.');
-  const santim = move * FISH_POINT_SANTIM;
-
-  const outcome = await withUserWalletLock(userId, async () => {
-    const s = sessions.get(userId);
-    if (s) s.creditOutHold += 1;
-    try {
-      await flushSessionLocked(userId);
-      const res = await runIdempotentCredit(userId, requestId, 'credit_out', async (tx) => {
-        const user = await tx.user.findUnique({ where: { id: userId } });
-        if (!user) throw new AppError('User not found.', 404);
-        if (user.isBanned) throw new AppError('This account is banned.', 403);
-
-        const updated = await tx.user.updateMany({
-          where: { id: userId, fishPoints: { gte: move } },
-          data: {
-            fishPoints: { decrement: move },
-            balance: { increment: santim },
-          },
-        });
-        if (updated.count === 0) {
-          throw new AppError(`You need at least ${move} fish credit to move points back to your account.`);
-        }
-        const after = await tx.user.findUnique({
-          where: { id: userId },
-          select: { balance: true, fishPoints: true },
-        });
-        await tx.fishTransaction.create({
-          data: {
-            userId,
-            type: 'credit_out',
-            amount: -move,
-            balanceAfter: after.fishPoints,
-            note: `${move} ETB moved from Fish to account`,
-          },
-        });
-        await tx.transaction.create({
-          data: {
-            userId,
-            type: 'fish_credit_return',
-            amount: santim,
-            status: 'completed',
-            reference: 'fish',
-            meta: `${move} fish points moved back to account (1 point = 1 ETB)`,
-          },
-        });
-        return after;
-      });
-      if (s && res.fresh) s.available = res.fresh.fishPoints + s.queuedDelta;
-      return res;
-    } finally {
-      if (s) s.creditOutHold = Math.max(0, s.creditOutHold - 1);
-    }
-  });
-
-  if (outcome.fresh) pushAccountBalance(userId, outcome.fresh.balance);
-  const result = outcome.fresh || outcome.cached;
-  return {
-    balance: result.balance,
-    fishPoints: getLiveFishPoints(userId, result.fishPoints),
-    replayed: !outcome.fresh,
-  };
+  return runFusedCreditMove(userId, requestId, 'credit_out', move);
 }
 
 // Direct DB helpers kept for standalone callers outside an active socket session.

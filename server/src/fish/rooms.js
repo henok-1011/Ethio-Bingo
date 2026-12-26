@@ -38,6 +38,8 @@ import {
   FISH_CREDIT_IN_POINTS,
   FISH_CREDIT_OUT_POINTS,
   fishDisplayName,
+  creditFishIn,
+  creditFishOut,
   acquireFishSession,
   releaseFishSession,
   sessionBet,
@@ -819,6 +821,29 @@ async function attach(nsp) {
     // Small clock reply so the phone can line up its draw clock with this one.
     socket.on('time', (_msg, cb) => {
       if (typeof cb === 'function') cb(Date.now());
+    });
+
+    // Direct WebSocket credit transfer (+100 in / -200 out) avoids HTTP round-trips.
+    socket.on('credit', async (msg, cb) => {
+      if (typeof cb !== 'function') return;
+      const kind = msg && msg.kind;
+      const requestId = typeof msg?.requestId === 'string' ? msg.requestId.trim() : null;
+      try {
+        const result = kind === 'in'
+          ? await creditFishIn(user.id, FISH_CREDIT_IN_POINTS, requestId)
+          : kind === 'out'
+            ? await creditFishOut(user.id, FISH_CREDIT_OUT_POINTS, requestId)
+            : null;
+        if (!result) return cb({ error: 'Invalid credit action' });
+        pushBalance(user.id, result.fishPoints, result.balance);
+        cb({
+          ok: true,
+          moved: kind === 'in' ? FISH_CREDIT_IN_POINTS : FISH_CREDIT_OUT_POINTS,
+          ...result,
+        });
+      } catch (err) {
+        cb({ error: err?.message || 'Could not move credit' });
+      }
     });
 
     const handleShoot = (msg, cb, receivedAt) => {

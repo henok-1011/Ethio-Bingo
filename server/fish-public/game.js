@@ -804,6 +804,10 @@
     const bet = S.bets[S.betIdx];
     if (!S.ready || S.modal) return;
     if (S.bullets.length >= S.cfg.maxBullets) return;
+    if (S.creditBusy) {
+      if (S.creditBusyKind === 'out') return;
+      if (S.creditBusyKind === 'in' && S.serverBalance - S.pendingBet < bet) return;
+    }
     if (S.serverBalance - S.pendingBet < bet) return noCredit();
 
     const c = S.cfg.cannon;
@@ -1456,41 +1460,32 @@
   }
 
   // Move money between the shared player account (ETB) and Fish credit.
-  // Adding takes 100 points (100 ETB). Taking out sends 200 points (200 ETB).
-  // The number and buttons change at once, then the server answers and the
-  // values are set again from the saved balance. Both buttons stay locked
-  // until that answer arrives.
+  // Confirm over the live WebSocket before updating CREDIT so the player
+  // never fires against unconfirmed optimistic points and gets stopped.
   async function moveCredit(kind) {
     if (S.creditBusy) return;
-    const points = kind === 'in' ? S.credit.addPoints : S.credit.outPoints;
-    const prevBalance = S.serverBalance;
-    const prevAccount = S.accountBalance;
-    const prevShown = S.shownBalance;
     const requestId = creditRequestId();
     S.creditBusy = true;
     S.creditBusyKind = kind;
-
-    // Instant feedback: show the new numbers before the network round trip.
-    if (kind === 'in') {
-      S.serverBalance = prevBalance + points;
-      S.accountBalance = Math.max(0, prevAccount - points * 100);
-    } else {
-      S.serverBalance = Math.max(0, prevBalance - points);
-      S.accountBalance = prevAccount + points * 100;
-    }
-    showCreditValues(S.serverBalance);
     const clicked = kind === 'in' ? S.btnCreditIn : S.btnCreditOut;
     if (clicked && clicked.ico) clicked.ico.setText('…');
 
-    const rollback = () => {
-      S.serverBalance = prevBalance;
-      S.accountBalance = prevAccount;
-      showCreditValues(prevShown >= 0 ? prevShown : prevBalance);
-      void refreshCreditState();
-    };
-
-    try {
-      const r = await fetch(kind === 'in' ? '/api/fish/credit-in' : '/api/fish/credit-out', {
+    const callCreditRpc = () => {
+      if (S.socket && S.socket.connected) {
+        return new Promise((resolve) => {
+          let done = false;
+          const timer = setTimeout(() => {
+            if (!done) { done = true; resolve({ ok: false, error: 'Connection timed out' }); }
+          }, 12000);
+          S.socket.emit('credit', { kind, requestId }, (res) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(res || { ok: false, error: 'Could not move credit' });
+          });
+        });
+      }
+      return fetch(kind === 'in' ? '/api/fish/credit-in' : '/api/fish/credit-out', {
         method: 'POST',
         headers: {
           Authorization: 'Bearer ' + apiToken(),
@@ -1498,12 +1493,18 @@
           'Idempotency-Key': requestId,
         },
         body: JSON.stringify({ requestId }),
+      }).then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        return r.ok ? { ok: true, ...body } : { ok: false, error: body.error || 'Could not move credit' };
       });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) {
+    };
+
+    try {
+      const d = await callCreditRpc();
+      if (!d || !d.ok) {
         Sfx.error();
-        toast(d.error || 'Could not move credit', '#ff9a8a');
-        rollback();
+        toast((d && d.error) || 'Could not move credit', '#ff9a8a');
+        void refreshCreditState();
         return;
       }
       S.serverBalance = Number(d.fishPoints || 0);
@@ -1520,7 +1521,7 @@
     } catch {
       Sfx.error();
       toast('Connection failed', '#ff9a8a');
-      rollback();
+      void refreshCreditState();
     } finally {
       S.creditBusy = false;
       S.creditBusyKind = null;
