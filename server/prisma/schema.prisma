@@ -20,6 +20,7 @@ model User {
   phone             String?
   balance           Int                @default(0)
   bonusBalance      Int                @default(0) // play-only; cannot be withdrawn
+  fishPoints        Int                @default(0) // Fish game credit; 1 point = 1 ETB
   derash            Int                @default(0)
   role              String             @default("player") // player | agent | admin
   referredByAgentId Int?
@@ -41,8 +42,28 @@ model User {
   referral          Referral?
   streakRewards     StreakReward[]
   agentTransactions AgentTransaction[] @relation("CommissionSourceUser")
+  fishTransactions  FishTransaction[]
 
   @@index([referredByAgentId])
+}
+
+model FishTransaction {
+  id           Int      @id @default(autoincrement())
+  userId       Int
+  type         String // credit_in | credit_out | bet | win | refund
+  amount       Int // signed fish points (1 point = 1 ETB)
+  balanceAfter Int
+  note         String?
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+}
+
+model FishLiveTable {
+  id    String @id
+  code  String @unique
+  seats String
 }
 
 model StreakReward {

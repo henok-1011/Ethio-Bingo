@@ -2,6 +2,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -20,6 +21,9 @@ import playerRouter from './routes/player.js';
 import adminRouter from './routes/admin.js';
 import agentRouter from './routes/agent.js';
 import relayRouter from './routes/relay.js';
+import fishRouter from './fish/routes.js';
+import { attach as attachFish } from './fish/rooms.js';
+import { loadFishSettings } from './fish/settings.js';
 import { relayConfigured, startRelayMonitor } from './relay.js';
 import { sendAdminAlert } from './alerts.js';
 import { assetCacheControl, gzipBuildAssets, gzipJson } from './static-assets.js';
@@ -80,9 +84,27 @@ app.use('/api/admin', adminRouter);
 app.use('/api/agent', agentRouter);
 // Before the player router, which requires a player login for everything under /api.
 app.use('/api/relay', relayRouter);
+app.use('/api/fish', fishRouter);
 app.use('/api', playerRouter);
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Endpoint not found' }));
+
+// Fish game static client. It is same-origin with the Mini App and uses the
+// player's Bingo token, so no separate Fish login is needed.
+const FISH_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'fish-public');
+app.use(
+  '/fish',
+  express.static(FISH_PUBLIC_DIR, {
+    setHeaders: (res, filePath) => {
+      res.setHeader('Cache-Control', filePath.endsWith('.html') ? 'no-cache' : 'public, max-age=86400');
+    },
+  }),
+);
+app.get(['/fish', '/fish/'], (_req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(FISH_PUBLIC_DIR, 'game.html'));
+});
+app.use('/fish', (_req, res) => res.status(404).end());
 
 const hasWebBuild = fs.existsSync(path.join(WEB_DIST, 'index.html'));
 if (hasWebBuild) {
@@ -96,7 +118,13 @@ if (hasWebBuild) {
     }),
   );
   app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.startsWith('/socket.io')) {
+    if (
+      req.path.startsWith('/api') ||
+      req.path.startsWith('/uploads') ||
+      req.path.startsWith('/socket.io') ||
+      req.path === '/fish' ||
+      req.path.startsWith('/fish/')
+    ) {
       return next();
     }
     res.set('Cache-Control', 'no-cache');
@@ -146,6 +174,8 @@ io.on('connection', (socket) => {
 
 async function main() {
   await loadSettings();
+  await loadFishSettings();
+  await attachFish(io.of('/fish'));
   await startEngine();
 
   // Receipt pages lag behind the payment, so pending deposits are re-checked in

@@ -58,6 +58,7 @@ function publicUser(user) {
     phone: user.phone,
     balance: user.balance,
     bonusBalance: user.bonusBalance,
+    fishPoints: user.fishPoints,
     derash: user.derash,
     role: user.role,
     referredByAgentId: user.referredByAgentId,

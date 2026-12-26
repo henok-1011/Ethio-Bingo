@@ -1,0 +1,114 @@
+{
+ "fish": {
+  "stripe": {
+   "w": 122,
+   "h": 56,
+   "frames": 8,
+   "fps": 14,
+   "cols": 4
+  },
+  "butterfly": {
+   "w": 104,
+   "h": 88,
+   "frames": 8,
+   "fps": 12,
+   "cols": 4
+  },
+  "clown": {
+   "w": 130,
+   "h": 78,
+   "frames": 8,
+   "fps": 13,
+   "cols": 4
+  },
+  "tang": {
+   "w": 138,
+   "h": 88,
+   "frames": 8,
+   "fps": 12,
+   "cols": 4
+  },
+  "angel": {
+   "w": 148,
+   "h": 114,
+   "frames": 8,
+   "fps": 11,
+   "cols": 4
+  },
+  "puffer": {
+   "w": 128,
+   "h": 102,
+   "frames": 8,
+   "fps": 10,
+   "cols": 4
+  },
+  "parrot": {
+   "w": 196,
+   "h": 98,
+   "frames": 8,
+   "fps": 10,
+   "cols": 4
+  },
+  "turtle": {
+   "w": 166,
+   "h": 192,
+   "frames": 8,
+   "fps": 8,
+   "cols": 4
+  },
+  "ray": {
+   "w": 306,
+   "h": 214,
+   "frames": 8,
+   "fps": 8,
+   "cols": 4
+  },
+  "shark": {
+   "w": 328,
+   "h": 154,
+   "frames": 8,
+   "fps": 9,
+   "cols": 4
+  },
+  "golden": {
+   "w": 426,
+   "h": 238,
+   "frames": 8,
+   "fps": 9,
+   "cols": 4
+  },
+  "crab": {
+   "w": 162,
+   "h": 146,
+   "frames": 8,
+   "fps": 10,
+   "cols": 4
+  },
+  "jelly": {
+   "w": 180,
+   "h": 152,
+   "frames": 8,
+   "fps": 9,
+   "cols": 4
+  },
+  "miki": {
+   "w": 160,
+   "h": 172,
+   "frames": 8,
+   "fps": 10,
+   "cols": 4
+  }
+ },
+ "dock": {
+  "w": 1064,
+  "h": 200,
+  "pivotY": 20,
+  "btnX": 152,
+  "btnY": 56,
+  "winX": 206,
+  "winY": 26,
+  "winW": 296,
+  "winH": 62,
+  "plateY": 83
+ }
+}

@@ -40,6 +40,8 @@ import { referralLinkFor } from './auth.js';
 import { VOICE_DIR } from '../paths.js';
 import { maskName } from '../util.js';
 import { resolveImageUrl } from '../image-url.js';
+import { getFishSettings, updateFishSettings } from '../fish/settings.js';
+import { invalidateRtpCache } from '../fish/rng.js';
 
 const router = Router();
 router.use(requireStaff('admin'));
@@ -658,6 +660,42 @@ router.post(
       },
     });
     return res.json({ ok: true, nextWinner: override, scope });
+  }),
+);
+
+// Fish game difficulty only: win-back percentage (RTP) and stability.
+// Fish users, balances and redemptions are not managed here; Fish uses the
+// shared player account and wallet.
+router.get(
+  '/fish/settings',
+  asyncHandler(async (_req, res) => {
+    res.json(getFishSettings());
+  }),
+);
+
+router.put(
+  '/fish/settings',
+  asyncHandler(async (req, res) => {
+    const body = req.body || {};
+    const patch = {};
+    if (body.rtp !== undefined) {
+      const rtp = Number(body.rtp);
+      if (!Number.isFinite(rtp) || rtp < 0.1 || rtp > 1.2) {
+        throw new AppError('Win-back percentage must be between 10% and 120%.');
+      }
+      patch.rtp = rtp;
+    }
+    if (body.volatility !== undefined) {
+      const volatility = Number(body.volatility);
+      if (!Number.isFinite(volatility) || volatility < 0.5 || volatility > 3.0) {
+        throw new AppError('Stability must be between 0.5x and 3.0x.');
+      }
+      patch.volatility = volatility;
+    }
+    if (!Object.keys(patch).length) throw new AppError('Send a win-back percentage or stability value.');
+    const updated = await updateFishSettings(patch, req.staff.sid);
+    invalidateRtpCache();
+    res.json(updated);
   }),
 );
 

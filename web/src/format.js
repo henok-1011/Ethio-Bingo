@@ -31,10 +31,12 @@ export const txLabel = {
   bonus: 'Play bonus',
   adjustment: 'Adjustment',
   refund: 'Refund',
+  fish_credit: 'Fish credit',
+  fish_credit_return: 'Fish to account',
 };
 
 export const txSign = (tx) => {
-  if (tx.type === 'deposit' || tx.type === 'win' || tx.type === 'bonus' || tx.type === 'refund') return '+';
-  if (tx.type === 'withdrawal' || tx.type === 'stake') return '−';
+  if (tx.type === 'deposit' || tx.type === 'win' || tx.type === 'bonus' || tx.type === 'refund' || tx.type === 'fish_credit_return') return '+';
+  if (tx.type === 'withdrawal' || tx.type === 'stake' || tx.type === 'fish_credit') return '−';
   return tx.amount >= 0 ? '+' : '−';
 };

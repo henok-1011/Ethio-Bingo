@@ -13,6 +13,7 @@
     "db:sqlite": "node scripts/schema-sqlite.mjs && prisma db push --schema prisma/schema.sqlite.prisma",
     "prisma:generate": "prisma generate",
     "seed": "node prisma/seed.js",
+    "demo:seed": "node scripts/seed-demo.mjs",
     "smoke": "node scripts/smoke.js",
     "loadtest": "node scripts/loadtest.js",
     "test": "node --test"

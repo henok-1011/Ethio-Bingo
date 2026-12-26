@@ -51,6 +51,7 @@ router.get(
         phone: req.user.phone,
         balance: req.user.balance,
         bonusBalance: req.user.bonusBalance,
+        fishPoints: req.user.fishPoints,
         derash: req.user.derash,
         role: req.user.role,
         isBanned: req.user.isBanned,

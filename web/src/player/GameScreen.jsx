@@ -177,12 +177,12 @@ export default function GameScreen({
   maxCards: maxCardsProp,
   onRefresh,
   refreshing,
-  announcement,
   onMark,
   onToggleAutoMark,
   autoMarkBusy,
   streak,
   streakLoading,
+  onExit,
 }) {
   const maxCards = Math.max(1, Math.min(432, Math.floor(Number(maxCardsProp) || 432)));
   const lastPlayed = useRef(null);
@@ -427,7 +427,12 @@ export default function GameScreen({
     <div className={`game-screen jo-game ${selectionPage ? 'selecting' : ''}`}>
       <div className="jo-app">
         <header className="jo-header">
-          <div className="jo-title">Ethio Bingo</div>
+          <div className="jo-header-left">
+            <button type="button" className="jo-games-btn amharic" onClick={onExit}>
+              ‹ ጨዋታዎች
+            </button>
+            <div className="jo-title">Ethio Bingo</div>
+          </div>
           <div className="jo-header-icons">
             <button
               type="button"
@@ -451,18 +456,6 @@ export default function GameScreen({
             </button>
           </div>
         </header>
-
-        {announcement?.text ? (
-          <section className="jo-announcement amharic" aria-label="ማስታወቂያ">
-            {announcement.imageUrl ? (
-              <img className="jo-announcement-image" src={announcement.imageUrl} alt="" />
-            ) : null}
-            <div>
-              <strong>ማስታወቂያ</strong>
-              <p>{announcement.text}</p>
-            </div>
-          </section>
-        ) : null}
 
         <div className="jo-stats">
           <div className="jo-stat">

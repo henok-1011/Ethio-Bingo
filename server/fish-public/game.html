@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#03101f" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Ethio Fish</title>
+  <link rel="stylesheet" href="/fish/game.css?v=20" />
+</head>
+<body>
+  <!-- Reads the phone's safe-area insets (camera cutout, rounded corners). -->
+  <div id="safe-probe" aria-hidden="true"></div>
+  <div id="root">
+    <!-- The stage is always 1600 x 900. game.js scales it (and turns it on a
+         phone held upright) so it fills the screen. -->
+    <div id="stage">
+      <div id="game"></div>
+
+      <div id="ui">
+        <div id="mode-badge">SOLO TABLE · ONLY YOU</div>
+
+        <div class="modal" id="menu">
+          <div class="panel menu">
+            <div class="panel-title">ዳሽቦርድ</div>
+            <div class="who" id="who"></div>
+            <div class="mode-players">ከሂሳብዎ +100 ያስገቡ · ወደ ሂሳብዎ −200 ያውጡ · 1 ነጥብ = 1 ብር</div>
+            <div class="mode-line" id="menu-mode"></div>
+            <div class="mode-players" id="menu-players"></div>
+            <div class="sec">የጨዋታ ዓይነት</div>
+            <div class="menu-grid">
+              <button class="big-btn green" id="m-solo">ለብቻ ለመጫወት</button>
+              <button class="big-btn green" id="m-quick">ፈጣን ጨዋታ · ከሌሎች ጋር</button>
+              <button class="big-btn" id="m-create">የግል ጠረጴዛ ክፈት</button>
+              <button class="big-btn" id="m-join">በኮድ ተቀላቀል</button>
+            </div>
+            <div class="sec">ተጨማሪ</div>
+            <div class="menu-grid">
+              <button class="big-btn" id="m-pay">ዓሣዎች ና ሽልማቶቻቸው</button>
+              <button class="big-btn" id="m-history">የነጥብ ታሪክ</button>
+              <button class="big-btn" id="m-sound">ድምጽ በርቷል</button>
+              <button class="big-btn" id="m-full">ሙሉ ማያ</button>
+              <button class="big-btn red" id="m-exit">ወደ ኢትዮ ቢንጎ ተመለስ</button>
+            </div>
+            <button class="big-btn green slim" id="m-close">ጨዋታውን ቀጥል</button>
+          </div>
+        </div>
+
+        <div class="modal" id="joincode">
+          <div class="panel small">
+            <div class="panel-title">JOIN TABLE</div>
+            <div class="mode-note">Enter the 4-letter code from a friend to join their private table. This does not join a random table.</div>
+            <input id="code-input" class="code-input" type="text" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" />
+            <div class="code-err" id="code-err"></div>
+            <div class="row-btns">
+              <button class="big-btn green slim" id="code-go">Join</button>
+              <button class="big-btn slim" data-close="joincode">Cancel</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal" id="paytable">
+          <div class="panel">
+            <div class="panel-title">FISH AND PRIZES</div>
+            <div class="pay-note">Prize = your bet x the number on the fish. 1 point = 1 ETB. Your credit comes from your account.</div>
+            <div class="pay-grid" id="pay-grid"></div>
+            <button class="big-btn green slim" data-close="paytable">Close</button>
+          </div>
+        </div>
+
+        <div class="modal" id="history">
+          <div class="panel">
+            <div class="panel-title">POINTS HISTORY</div>
+            <div class="hist-list" id="hist-list"></div>
+            <div class="hist-nav">
+              <button class="big-btn slim" id="hist-prev">Newer</button>
+              <span id="hist-page"></span>
+              <button class="big-btn slim" id="hist-next">Older</button>
+              <button class="big-btn slim" id="hist-bets">Show bets</button>
+              <button class="big-btn green slim" data-close="history">Close</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal" id="notice">
+          <div class="panel small">
+            <div class="panel-title" id="notice-title"></div>
+            <div class="notice-code" id="notice-code" hidden>
+              <span class="notice-code-value" id="notice-code-value"></span>
+              <button class="copy-btn" id="notice-copy" type="button" aria-label="Copy table code">
+                <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+                <span id="notice-copy-text">Copy</span>
+              </button>
+            </div>
+            <div class="notice-text" id="notice-text"></div>
+            <button class="big-btn green" id="notice-btn">OK</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="loading">
+      <div class="load-logo">FISH <span>ARCADE</span></div>
+      <div class="load-bar"><div id="load-fill"></div></div>
+      <div class="load-text" id="load-text">Loading…</div>
+    </div>
+  </div>
+
+  <script src="/fish/vendor/phaser.min.js"></script>
+  <script src="/fish/vendor/socket.io.min.js"></script>
+  <script src="/fish/sfx.js?v=19"></script>
+  <script src="/fish/game.js?v=20"></script>
+</body>
+</html>

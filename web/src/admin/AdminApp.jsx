@@ -9,12 +9,14 @@ import Users from './Users.jsx';
 import Withdrawals from './Withdrawals.jsx';
 import Agents from './Agents.jsx';
 import Audit from './Audit.jsx';
+import FishManager from './FishManager.jsx';
 
 const TOKEN_KEY = 'bingo_admin_token';
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: '📊' },
   { id: 'game', label: 'Game Control', icon: '🎛️' },
+  { id: 'fish', label: 'Fish Manager', icon: '🐟' },
   { id: 'users', label: 'Users', icon: '👥' },
   { id: 'withdrawals', label: 'Withdrawals', icon: '💸' },
   { id: 'agents', label: 'Agents', icon: '🤝' },
@@ -155,6 +157,7 @@ export default function AdminApp() {
         <div className="dashboard-body">
           {tab === 'overview' && <Overview token={token} onNavigate={setTab} />}
           {tab === 'game' && <GameControl token={token} />}
+          {tab === 'fish' && <FishManager token={token} />}
           {tab === 'users' && (
             <Users token={token} phoneFilter={phoneFilter} onPhoneFilterChange={setPhoneFilter} />
           )}

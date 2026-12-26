@@ -278,7 +278,21 @@ export default function WalletScreen({ me, token, refreshMe, onDepositBonus }) {
             {transactions.map((tx) => (
               <div className="tx-row" key={tx.id}>
                 <span className={`tx-icon ${tx.type}`}>
-                  {tx.type === 'deposit' ? '↓' : tx.type === 'withdrawal' ? '↑' : tx.type === 'win' ? '🏆' : tx.type === 'bonus' ? '🎁' : tx.type === 'stake' ? '🎱' : '•'}
+                  {tx.type === 'deposit'
+                    ? '↓'
+                    : tx.type === 'withdrawal'
+                      ? '↑'
+                      : tx.type === 'win'
+                        ? '🏆'
+                        : tx.type === 'bonus'
+                          ? '🎁'
+                          : tx.type === 'stake'
+                            ? '🎱'
+                            : tx.type === 'fish_credit'
+                              ? '🐟'
+                              : tx.type === 'fish_credit_return'
+                                ? '↩'
+                                : '•'}
                 </span>
                 <div className="tx-main">
                   <strong>{txLabel[tx.type] || tx.type}</strong>

@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { api } from '../api.js';
 import { haptic, tg } from '../telegram.js';
-import { speakPhrase } from '../voice.js';
-import { playSound } from '../sounds.js';
+import { speakPhrase, stopCallAudio } from '../voice.js';
+import { playSound, stopSound } from '../sounds.js';
 import { useToast } from '../components/Toast.jsx';
 import TopBar from './TopBar.jsx';
 import GameScreen from './GameScreen.jsx';
 import WalletScreen from './WalletScreen.jsx';
 import WithdrawScreen from './WithdrawScreen.jsx';
+import LobbyScreen from './LobbyScreen.jsx';
 import StreakWheel from './StreakWheel.jsx';
 import DepositBonusCelebration from './DepositBonusCelebration.jsx';
 import Logo from '../components/Logo.jsx';
@@ -24,7 +25,8 @@ export default function PlayerApp() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [autoMarkBusy, setAutoMarkBusy] = useState(false);
-  const [view, setView] = useState('game');
+  const [view, setView] = useState('lobby');
+  const [activeGame, setActiveGame] = useState(null);
   const [authError, setAuthError] = useState('');
   const [streak, setStreak] = useState(null);
   const [streakLoading, setStreakLoading] = useState(true);
@@ -34,6 +36,7 @@ export default function PlayerApp() {
   const youRef = useRef(null);
   const gameRef = useRef(null);
   const voiceOnRef = useRef(null);
+  const viewRef = useRef(view);
   const authStarted = useRef(false);
   const phoneAsked = useRef(false);
   const claimNoticeAt = useRef(0);
@@ -42,6 +45,8 @@ export default function PlayerApp() {
   youRef.current = you;
   gameRef.current = game;
   voiceOnRef.current = voiceOn;
+  viewRef.current = view;
+  const fishOpen = view === 'fish';
 
   const refreshMe = useCallback(async () => {
     const tk = localStorage.getItem(TOKEN_KEY);
@@ -83,8 +88,12 @@ export default function PlayerApp() {
     let cancelled = false;
 
     async function authenticate() {
+      const initData = tg?.initData || '';
+      const query = new URLSearchParams(window.location.search);
+      const devParam = String(query.get('dev') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      const useDev = !initData && Boolean(devParam);
       const stored = localStorage.getItem(TOKEN_KEY);
-      if (stored) {
+      if (stored && !useDev) {
         try {
           const data = await api('/api/me', { token: stored });
           if (!cancelled) {
@@ -98,13 +107,12 @@ export default function PlayerApp() {
       }
 
       try {
-        const initData = tg?.initData || '';
-        const startParam =
-          new URLSearchParams(window.location.search).get('start') ||
-          tg?.initDataUnsafe?.start_param ||
-          undefined;
+        const startParam = query.get('start') || tg?.initDataUnsafe?.start_param || undefined;
         let devTelegramId = localStorage.getItem('bingo_dev_id');
-        if (!devTelegramId) {
+        if (useDev) {
+          devTelegramId = `dev-${devParam}`;
+          localStorage.setItem('bingo_dev_id', devTelegramId);
+        } else if (!devTelegramId) {
           devTelegramId = `dev-${Math.random().toString(36).slice(2, 10)}`;
           localStorage.setItem('bingo_dev_id', devTelegramId);
         }
@@ -114,7 +122,7 @@ export default function PlayerApp() {
             initData,
             startParam,
             devTelegramId: initData ? undefined : devTelegramId,
-            devFirstName: initData ? undefined : 'Dev Player',
+            devFirstName: initData ? undefined : useDev ? 'Demo' : 'Dev Player',
           },
         });
         localStorage.setItem(TOKEN_KEY, result.token);
@@ -175,7 +183,7 @@ export default function PlayerApp() {
   }, [token]);
 
   useEffect(() => {
-    if (!token) return undefined;
+    if (!token || fishOpen) return undefined;
     api('/api/game/state', { token })
       .then((state) => {
         setGame(state);
@@ -202,27 +210,31 @@ export default function PlayerApp() {
     socket.on('deposit_bonus', showDepositBonus);
     socket.on('streak', (payload) => setStreak(payload));
     socket.on('game:started', () => {
+      if (viewRef.current !== 'game') return;
       toast('ቁጥሮች እየተጠሩ ነው። መልካም እድል!');
       if (voiceOnRef.current && me?.config?.voiceEnabled !== false) speakPhrase('ጨዋታው ተጀመረ');
     });
     socket.on('game:ended', (payload) => {
+      const inGame = viewRef.current === 'game';
       const mine = youRef.current?.playerId;
-      if (mine && payload.winnerIds?.includes(mine)) {
-        haptic('success');
-        // A direct claim already shows this message from its response. This
-        // fallback covers wins delivered only by the socket.
-        if (Date.now() - claimNoticeAt.current > 8000) {
-          toast('🎉 ቢንጎ! በዚህ ዙር አሸንፈዋል!', 'success');
+      if (inGame) {
+        if (mine && payload.winnerIds?.includes(mine)) {
+          haptic('success');
+          // A direct claim already shows this message from its response. This
+          // fallback covers wins delivered only by the socket.
+          if (Date.now() - claimNoticeAt.current > 8000) {
+            toast('🎉 ቢንጎ! በዚህ ዙር አሸንፈዋል!', 'success');
+          }
+        } else {
+          toast('ዙሩ አልቋል። ቀጣዩ ዙር እየተጀመረ ነው…');
         }
-      } else {
-        toast('ዙሩ አልቋል። ቀጣዩ ዙር እየተጀመረ ነው…');
-      }
-      if (
-        payload.winnerIds?.length &&
-        voiceOnRef.current &&
-        me?.config?.voiceEnabled !== false
-      ) {
-        speakPhrase('ቢንጎ');
+        if (
+          payload.winnerIds?.length &&
+          voiceOnRef.current &&
+          me?.config?.voiceEnabled !== false
+        ) {
+          speakPhrase('ቢንጎ');
+        }
       }
       // The server normally sends a balance event first, but refresh here too
       // so a lost socket event cannot leave the wallet showing the old amount.
@@ -230,14 +242,47 @@ export default function PlayerApp() {
       api('/api/game/state', { token }).then((state) => setYou(state.you || null)).catch(() => {});
     });
     return () => socket.disconnect();
-  }, [token, refreshMe, toast, showDepositBonus, me?.config?.voiceEnabled]);
+  }, [token, fishOpen, refreshMe, toast, showDepositBonus, me?.config?.voiceEnabled]);
 
   const navigate = (next) => {
+    if (next === 'fish') {
+      stopCallAudio();
+      stopSound();
+    }
+    if (next === 'game') setActiveGame('bingo');
+    else if (next === 'fish' || next === 'lobby') setActiveGame(null);
     setView(next);
-    if (next === 'wallet' || next === 'withdraw') refreshMe();
+    if (next !== 'game') refreshMe();
     haptic('light');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (next !== 'fish') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const exitBingo = () => {
+    stopCallAudio();
+    stopSound();
+    navigate('lobby');
+  };
+
+  // The embedded Fish game tells the Mini App when to return to the lobby or
+  // when the shared account changed.
+  useEffect(() => {
+    function onMessage(event) {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data || {};
+      if (data.type === 'fish:exit') {
+        stopCallAudio();
+        stopSound();
+        setActiveGame(null);
+        setView('lobby');
+        refreshMe();
+        haptic('light');
+      } else if (data.type === 'fish:balance') {
+        refreshMe();
+      }
+    }
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [refreshMe]);
 
   const toggleVoice = () => {
     const next = !voiceOn;
@@ -434,9 +479,13 @@ export default function PlayerApp() {
     );
   }
 
+  const showTopBar = view === 'wallet' || view === 'withdraw';
+  const bingoInWallet = activeGame === 'bingo' && (view === 'wallet' || view === 'withdraw');
+  const backToGame = activeGame === 'bingo';
+
   return (
-    <div className="player-shell with-nav">
-      {view !== 'game' && (
+    <div className={`player-shell${view === 'fish' ? ' fish-open' : ' with-nav'}`}>
+      {showTopBar && (
         <TopBar
           me={me}
           game={game}
@@ -452,26 +501,13 @@ export default function PlayerApp() {
         <div className="banned-banner amharic">ይህ መለያ ታግዷል። እባክዎ በቴሌግራም ድጋፍን ያግኙ።</div>
       )}
 
-      {view !== 'game' && me.announcement?.text ? (
-        <section className="announcement-banner" aria-label="ማስታወቂያ">
-          {me.announcement.imageUrl ? (
-            <img className="announcement-image" src={me.announcement.imageUrl} alt="" />
-          ) : (
-            <span className="announcement-icon" aria-hidden="true">📣</span>
-          )}
-          <div className="announcement-copy">
-            <strong>ማስታወቂያ</strong>
-            <p>{me.announcement.text}</p>
-          </div>
-        </section>
-      ) : null}
-
-      <main className="player-main">
-        {view !== 'game' && (
-          <button type="button" className="back-btn amharic" onClick={() => navigate('game')}>
-            ← ጨዋታው ይመለሱ
+      <main className={`player-main${view === 'lobby' ? ' lobby-main' : ''}${view === 'fish' ? ' fish-main' : ''}`}>
+        {showTopBar && (
+          <button type="button" className="back-btn amharic" onClick={() => navigate(backToGame ? 'game' : 'lobby')}>
+            ← {backToGame ? 'ወደ ቢንጎ' : 'ወደ መነሻ'}
           </button>
         )}
+        {view === 'lobby' && <LobbyScreen me={me} onOpen={navigate} />}
         {view === 'game' && (
           <GameScreen
             game={game}
@@ -488,13 +524,23 @@ export default function PlayerApp() {
             maxCards={me?.config?.maxCards || 432}
             onRefresh={refreshGame}
             refreshing={refreshing}
-            announcement={me.announcement}
             onMark={markNumber}
             onToggleAutoMark={toggleAutoMark}
             autoMarkBusy={autoMarkBusy}
             streak={streak}
             streakLoading={streakLoading}
+            onExit={exitBingo}
           />
+        )}
+        {view === 'fish' && (
+          <div className="fish-stage-wrap">
+            <iframe
+              className="fish-frame"
+              title="Ethio Fish"
+              src="/fish/game.html"
+              allow="autoplay; fullscreen; gamepad"
+            />
+          </div>
         )}
         {view === 'wallet' && (
           <WalletScreen
@@ -507,25 +553,35 @@ export default function PlayerApp() {
         {view === 'withdraw' && <WithdrawScreen me={me} token={token} refreshMe={refreshMe} />}
       </main>
 
-      <StreakWheel streak={streak} sfxOn={voiceOn} onClose={closeStreakWheel} />
-      <DepositBonusCelebration bonus={depositBonus} onClose={() => setDepositBonus(null)} />
+      {view !== 'fish' && (
+        <>
+          <StreakWheel streak={streak} sfxOn={voiceOn} onClose={closeStreakWheel} />
+          <DepositBonusCelebration bonus={depositBonus} onClose={() => setDepositBonus(null)} />
+        </>
+      )}
 
-      <nav className="bottom-nav">
-        <button type="button" className={view === 'game' ? 'active' : ''} onClick={() => navigate('game')}>
-          <span>🎱</span>ጨዋታ
-        </button>
-        <button type="button" className={view === 'wallet' ? 'active' : ''} onClick={() => navigate('wallet')}>
-          <span>💳</span>አስገባ
-        </button>
-        <button type="button" className={view === 'withdraw' ? 'active' : ''} onClick={() => navigate('withdraw')}>
-          <span>📤</span>ወጪ
-        </button>
-        {me.agent && (
-          <Link to="/agent" className="nav-link">
-            <span>🤝</span>ወኪል
-          </Link>
-        )}
-      </nav>
+      {view !== 'fish' && (
+        <nav className="bottom-nav">
+          <button
+            type="button"
+            className={view === 'lobby' || view === 'game' || bingoInWallet ? 'active' : ''}
+            onClick={() => navigate(backToGame ? 'game' : 'lobby')}
+          >
+            <span>🎮</span>ጨዋታ
+          </button>
+          <button type="button" className={view === 'wallet' ? 'active' : ''} onClick={() => navigate('wallet')}>
+            <span>💳</span>አስገባ
+          </button>
+          <button type="button" className={view === 'withdraw' ? 'active' : ''} onClick={() => navigate('withdraw')}>
+            <span>📤</span>ወጪ
+          </button>
+          {me.agent && (
+            <Link to="/agent" className="nav-link">
+              <span>🤝</span>ወኪል
+            </Link>
+          )}
+        </nav>
+      )}
     </div>
   );
 }
