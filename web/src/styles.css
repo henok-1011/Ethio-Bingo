@@ -4870,28 +4870,25 @@ td strong {
   color: #03202b;
   background: linear-gradient(180deg, #8ff2ff, #2ec5ef);
 }
-/* The ad fills any spare height below the two game cards. If the screen is
-   short, the card keeps a minimum height and the page scrolls to it. The
-   image stays visible while long ad text scrolls inside the card. */
+/* The ad fills any spare height below the two game cards. It reads like a
+   feed post, not a card: a compact picture on the left and text on the right.
+   The text keeps most of the space, and a visible scrollbar plus a bottom fade
+   with a bounce arrow shows when more text is below. */
 .lobby-ad {
   flex: 1 1 0;
   min-height: 172px;
   display: flex;
-  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
   overflow: hidden;
-  border-radius: 20px;
-  border: 1px solid rgba(245, 197, 66, 0.34);
-  background:
-    radial-gradient(110% 120% at 100% 0%, rgba(245, 197, 66, 0.16), transparent 55%),
-    linear-gradient(160deg, rgba(59, 130, 246, 0.1), rgba(7, 15, 32, 0.95));
-  box-shadow: var(--shadow);
 }
 .lobby-ad-media {
-  position: relative;
-  flex: none;
-}
-.lobby-ad-media.has-image {
-  height: clamp(96px, 22vh, 196px);
+  flex: 0 0 clamp(88px, 28%, 132px);
+  min-height: 0;
+  align-self: stretch;
+  border-radius: 12px;
+  overflow: hidden;
   background: #04101f;
 }
 .lobby-ad-image {
@@ -4905,35 +4902,24 @@ td strong {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  margin-bottom: 5px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(4, 10, 24, 0.78);
-  border: 1px solid rgba(245, 197, 66, 0.4);
+  background: rgba(245, 197, 66, 0.12);
+  border: 1px solid rgba(245, 197, 66, 0.32);
   color: var(--gold-2);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.04em;
   line-height: 1.4;
   font-family: 'Noto Sans Ethiopic', sans-serif;
-  backdrop-filter: blur(6px);
 }
-.lobby-ad-media.has-image .lobby-ad-tag {
-  position: absolute;
-  top: 10px;
-  left: 12px;
-}
-.lobby-ad-media.no-image {
+.lobby-ad-body-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px 0;
-}
-.lobby-ad-media.no-image .lobby-ad-tag {
-  background: rgba(245, 197, 66, 0.12);
-}
-.lobby-ad-noimg {
-  font-size: 20px;
-  line-height: 1;
 }
 .lobby-ad-body {
   flex: 1 1 auto;
@@ -4941,16 +4927,69 @@ td strong {
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 11px 14px 13px;
+  padding: 0 8px 2px 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(245, 197, 66, 0.8) rgba(255, 255, 255, 0.08);
+}
+.lobby-ad-body::-webkit-scrollbar {
+  width: 7px;
+}
+.lobby-ad-body::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+}
+.lobby-ad-body::-webkit-scrollbar-thumb {
+  background: rgba(245, 197, 66, 0.9);
+  border-radius: 999px;
 }
 .lobby-ad-body p {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.65;
+  padding-bottom: 6px;
+  font-size: 13.5px;
+  line-height: 1.6;
   color: var(--text);
   white-space: pre-line;
   overflow-wrap: anywhere;
   font-family: 'Noto Sans Ethiopic', 'Outfit', sans-serif;
+}
+.lobby-ad-more {
+  position: absolute;
+  left: 0;
+  right: 7px;
+  bottom: 0;
+  height: 42px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 3px;
+  background: linear-gradient(180deg, rgba(8, 17, 35, 0), rgba(8, 17, 35, 0.94));
+  pointer-events: none;
+}
+.lobby-ad-more-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(8, 17, 35, 0.94);
+  border: 1px solid rgba(245, 197, 66, 0.55);
+  color: var(--gold-2);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.5;
+  font-family: 'Noto Sans Ethiopic', sans-serif;
+  animation: lobbyAdNudge 1.1s ease-in-out infinite;
+}
+@keyframes lobbyAdNudge {
+  0%,
+  100% {
+    transform: translateY(-3px);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translateY(2px);
+    opacity: 1;
+  }
 }
 
 /* ---- Embedded Fish game ---- */

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { prisma } from './db.js';
 import { linkReferral } from './agents.js';
 import { createRegisteredUser, playBonusText, registrationBonusText } from './registration-bonus.js';
@@ -524,5 +525,148 @@ export async function startBroadcastTelegram(text, staffId = null, imageUrl = nu
   job.total = users.length;
   const photo = imageUrl && /^https?:\/\//i.test(imageUrl) ? imageUrl : null;
   void runBroadcast(job, users, text, staffId, photo);
+  return broadcastSnapshot();
+}
+
+const VIDEO_CAPTION_LIMIT = 1024;
+
+async function callTelegramVideo(fetchImpl, init) {
+  const res = await fetchImpl(`${API_BASE}/sendVideo`, init);
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: Boolean(res.ok && data.ok),
+    status: res.status,
+    description: data.description || '',
+    retryAfter: data?.parameters?.retry_after || 0,
+    fileId: data?.result?.video?.file_id || data?.result?.document?.file_id || null,
+  };
+}
+
+// One video upload for the first reachable chat. Telegram returns a file_id
+// that the rest of the broadcast can reuse, so the 38 MB file is sent once.
+async function sendVideoUpload(chatId, videoBuffer, caption, fetchImpl = globalThis.fetch) {
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('caption', caption.slice(0, VIDEO_CAPTION_LIMIT));
+  form.append('supports_streaming', 'true');
+  form.append('video', new Blob([videoBuffer], { type: 'video/mp4' }), 'ethio-bingo-fish.mp4');
+  return callTelegramVideo(fetchImpl, { method: 'POST', body: form });
+}
+
+async function sendVideoFileId(chatId, fileId, caption, fetchImpl = globalThis.fetch) {
+  return callTelegramVideo(
+    fetchImpl,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: String(chatId),
+        video: fileId,
+        caption: caption.slice(0, VIDEO_CAPTION_LIMIT),
+      }),
+    },
+  );
+}
+
+async function runBroadcastVideo(job, users, caption, staffId, videoPath, deleteFile) {
+  try {
+    if (BOT_TOKEN) {
+      const videoBuffer = await fs.promises.readFile(videoPath);
+      let fileId = null;
+      for (const user of users) {
+        const chatId = String(user.telegramId || '');
+        if (!/^-?\d+$/.test(chatId)) {
+          job.failed += 1;
+          continue;
+        }
+        let delivered = false;
+        for (let attempt = 0; attempt < 2 && !delivered; attempt += 1) {
+          const result = fileId
+            ? await sendVideoFileId(chatId, fileId, caption)
+            : await sendVideoUpload(chatId, videoBuffer, caption);
+          if (result.ok) {
+            if (!fileId && result.fileId) fileId = result.fileId;
+            delivered = true;
+            break;
+          }
+          if (result.status === 429 && attempt === 0) {
+            const waitSec = Math.min(60, Math.max(1, Number(result.retryAfter) || 2));
+            await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+            continue;
+          }
+          if (result.status === 403 || result.status === 429) break;
+          throw new Error(result.description || `Telegram rejected the video (${result.status}).`);
+        }
+        if (delivered) job.sent += 1;
+        else job.failed += 1;
+        // Telegram allows about 30 messages per second across chats.
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+    }
+    job.status = 'done';
+  } catch (err) {
+    job.status = 'failed';
+    job.error = err.message || 'Video post failed';
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    if (deleteFile) fs.promises.unlink(videoPath).catch(() => {});
+    try {
+      await prisma.adminAction.create({
+        data: {
+          staffId,
+          actionType: 'broadcast_video',
+          details: JSON.stringify({
+            simulated: !BOT_TOKEN,
+            total: users.length,
+            sent: job.sent,
+            failed: job.failed,
+            hasVideo: true,
+            text: caption.slice(0, 300),
+            error: job.error || undefined,
+          }),
+        },
+      });
+    } catch (err) {
+      console.error('[broadcast] video audit log failed:', err.message);
+    }
+  }
+}
+
+/**
+ * Send one video post to every active bot user. This is a Telegram post only;
+ * it does not change the in-app ad. The uploaded file is removed after send.
+ */
+export async function startBroadcastVideo(caption, staffId, videoPath, { deleteFile = true } = {}) {
+  if (broadcastJob?.status === 'sending') return null;
+  const job = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    status: 'sending',
+    type: 'video',
+    total: 0,
+    sent: 0,
+    failed: 0,
+    simulated: !BOT_TOKEN,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    error: null,
+  };
+  broadcastJob = job;
+
+  let users;
+  try {
+    users = await prisma.user.findMany({
+      where: { isBanned: false },
+      select: { telegramId: true },
+    });
+  } catch (err) {
+    job.status = 'failed';
+    job.error = err.message || 'Could not load players.';
+    job.finishedAt = new Date().toISOString();
+    if (deleteFile) fs.promises.unlink(videoPath).catch(() => {});
+    return broadcastSnapshot();
+  }
+
+  job.total = users.length;
+  void runBroadcastVideo(job, users, caption, staffId, videoPath, deleteFile);
   return broadcastSnapshot();
 }

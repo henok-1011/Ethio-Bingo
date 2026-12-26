@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { callLabel } from '../bingo.js';
 import { etb, seconds } from '../format.js';
@@ -55,6 +55,11 @@ export default function GameControl({ token }) {
   const [broadcastImage, setBroadcastImage] = useState('');
   const [broadcastResult, setBroadcastResult] = useState(null);
   const [editingBroadcast, setEditingBroadcast] = useState(false);
+  const [videoFile, setVideoFile] = useState(null);
+  const [videoCaption, setVideoCaption] = useState('');
+  const [videoResult, setVideoResult] = useState(null);
+  const [videoUploading, setVideoUploading] = useState(false);
+  const videoInputRef = useRef(null);
   const [winnerType, setWinnerType] = useState('none');
   const [winnerUserId, setWinnerUserId] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -96,7 +101,10 @@ export default function GameControl({ token }) {
     let cancelled = false;
     api('/api/admin/broadcast/status', { token })
       .then((data) => {
-        if (!cancelled && data.job) setBroadcastResult((prev) => prev || data.job);
+        if (!cancelled && data.job) {
+          if (data.job.type === 'video') setVideoResult((prev) => prev || data.job);
+          else setBroadcastResult((prev) => prev || data.job);
+        }
       })
       .catch(() => {});
     return () => {
@@ -122,6 +130,23 @@ export default function GameControl({ token }) {
     }, 1500);
     return () => clearInterval(timer);
   }, [broadcastSending, broadcastJobId, token]);
+
+  const videoSending = videoResult?.sending === true;
+  const videoJobId = videoResult?.id || null;
+  useEffect(() => {
+    if (!videoSending || !videoJobId) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const data = await api('/api/admin/broadcast/status', { token });
+        if (data.job && data.job.id === videoJobId) {
+          setVideoResult((prev) => (prev ? { ...prev, ...data.job } : prev));
+        }
+      } catch {
+        // Keep polling; a short network error should not hide the result.
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [videoSending, videoJobId, token]);
 
   // A bot override is a standing selection. Keep the dropdown on "A bot"
   // across reloads and saved settings, and drop back to "No override" when the
@@ -360,6 +385,43 @@ export default function GameControl({ token }) {
       }
     } catch (err) {
       toast(err.message, 'error');
+    }
+  }
+
+  async function sendVideoPost(event) {
+    event.preventDefault();
+    if (!videoFile) {
+      toast('Choose a video file.', 'error');
+      return;
+    }
+    if (!videoCaption.trim()) {
+      toast('Write the post caption.', 'error');
+      return;
+    }
+    const formData = new FormData();
+    formData.append('video', videoFile);
+    formData.append('caption', videoCaption.trim());
+    setVideoUploading(true);
+    setVideoResult(null);
+    try {
+      const result = await api('/api/admin/broadcast/video', { token, method: 'POST', formData });
+      setVideoResult(result);
+      setVideoFile(null);
+      setVideoCaption('');
+      if (videoInputRef.current) videoInputRef.current.value = '';
+      if (result.status === 'failed') {
+        toast(result.error || 'Video post failed.', 'error');
+      } else {
+        toast(
+          result.simulated
+            ? 'Video post simulated (no bot token configured).'
+            : `Video post started for ${result.total} users.`,
+        );
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setVideoUploading(false);
     }
   }
 
@@ -1035,6 +1097,61 @@ export default function GameControl({ token }) {
                         : broadcastResult.simulated
                           ? `Simulated Broadcast — ${broadcastResult.total} users would receive it. Set TELEGRAM_BOT_TOKEN to send for real.`
                           : `Delivered: ${broadcastResult.sent} · Failed: ${broadcastResult.failed} · Total: ${broadcastResult.total}`}
+              </p>
+            )}
+          </form>
+        </section>
+
+        <section className="panel">
+          <div className="section-title">
+            <h3>Post video to bot</h3>
+            <span className="badge">Telegram bot</span>
+          </div>
+          <p className="fine-print">
+            Send one video post to all Telegram bot users. It does not appear as the in-app ad.
+          </p>
+          <form onSubmit={sendVideoPost}>
+            <label className="field">
+              <span>Video file (mp4)</span>
+              <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/mp4,video/quicktime,video/*"
+                onChange={(event) => setVideoFile(event.target.files?.[0] || null)}
+              />
+              <small className="fine-print">Max 49 MB. Telegram accepts videos up to 50 MB.</small>
+            </label>
+            <label className="field">
+              <span>Caption</span>
+              <textarea
+                rows={5}
+                maxLength={1024}
+                value={videoCaption}
+                onChange={(event) => setVideoCaption(event.target.value)}
+                placeholder="Write the post caption…"
+              />
+              <small className="fine-print">{videoCaption.length} / 1024</small>
+            </label>
+            <div className="broadcast-actions">
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={!videoFile || !videoCaption.trim() || videoUploading || videoSending}
+              >
+                {videoUploading ? 'Uploading…' : videoSending ? 'Sending…' : 'Send video post'}
+              </button>
+            </div>
+            {videoResult && (
+              <p className="fine-print">
+                {videoResult.sending
+                  ? videoResult.simulated
+                    ? `Simulated video post — ${videoResult.total} users would receive it. Set TELEGRAM_BOT_TOKEN to send for real.`
+                    : `Sending video… ${videoResult.sent + videoResult.failed} / ${videoResult.total} (${videoResult.sent} delivered, ${videoResult.failed} failed)`
+                  : videoResult.error
+                    ? `Video post failed: ${videoResult.error}`
+                    : videoResult.simulated
+                      ? `Simulated video post — ${videoResult.total} users would receive it. Set TELEGRAM_BOT_TOKEN to send for real.`
+                      : `Delivered: ${videoResult.sent} · Failed: ${videoResult.failed} · Total: ${videoResult.total}`}
               </p>
             )}
           </form>

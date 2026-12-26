@@ -31,13 +31,14 @@ import {
   requestPhoneFromUser,
   sendPlayBonusMessages,
   startBroadcastTelegram,
+  startBroadcastVideo,
 } from '../telegram.js';
 import { broadcast } from '../realtime.js';
 import { relayStatus } from '../relay.js';
 import { CHAT_ID_RE, TG_USERNAME_RE } from '../alerts.js';
 import { agentCardCommissionSantim, uniqueReferralCode } from '../agents.js';
 import { referralLinkFor } from './auth.js';
-import { VOICE_DIR } from '../paths.js';
+import { BROADCAST_DIR, VOICE_DIR } from '../paths.js';
 import { maskName } from '../util.js';
 import { resolveImageUrl } from '../image-url.js';
 import { getFishSettings, updateFishSettings } from '../fish/settings.js';
@@ -60,6 +61,26 @@ const upload = multer({
   fileFilter: (_req, file, cb) => {
     const ok = /audio\//i.test(file.mimetype) || /\.(mp3|ogg|wav|m4a|aac)$/i.test(file.originalname);
     cb(ok ? null : new AppError('Upload an audio file (mp3, ogg, wav, m4a).'), ok);
+  },
+});
+
+fs.mkdirSync(BROADCAST_DIR, { recursive: true });
+
+// A phone ad video is about 38 MB. Telegram accepts bot video uploads up to
+// 50 MB, so the server accepts a little under that and sends it once to get a
+// file_id for the whole broadcast.
+const uploadVideo = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, BROADCAST_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase() || '.mp4';
+      cb(null, `post-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 49 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = /^video\//i.test(file.mimetype) || /\.(mp4|mov|m4v)$/i.test(file.originalname);
+    cb(ok ? null : new AppError('Upload a video file (mp4).'), ok);
   },
 });
 
@@ -797,6 +818,31 @@ router.post(
     const job = await startBroadcastTelegram(text, req.staff.sid, imageUrl);
     if (!job) throw new AppError('A broadcast is still sending. Wait for it to finish.');
     res.json({ ...job, announcement });
+  }),
+);
+
+router.post(
+  '/broadcast/video',
+  uploadVideo.single('video'),
+  asyncHandler(async (req, res) => {
+    const filePath = req.file?.path;
+    let started = false;
+    try {
+      if (!filePath) throw new AppError('Choose a video file to post.');
+      if (getBroadcastJob()?.status === 'sending') {
+        throw new AppError('A broadcast is still sending. Wait for it to finish.');
+      }
+      const caption = String(req.body?.caption || '').trim();
+      if (!caption) throw new AppError('Write the post caption first.');
+      if (caption.length > 1024) throw new AppError('Video caption is too long (max 1024 characters).');
+      const job = await startBroadcastVideo(caption, req.staff.sid, filePath);
+      if (!job) throw new AppError('A broadcast is still sending. Wait for it to finish.');
+      started = true;
+      res.json({ ...job, caption });
+    } catch (err) {
+      if (filePath && !started) fs.promises.unlink(filePath).catch(() => {});
+      throw err;
+    }
   }),
 );
 

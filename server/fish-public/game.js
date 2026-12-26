@@ -68,6 +68,8 @@
     accountBalance: 0,
     credit: { addPoints: 100, outPoints: 200 },
     creditBusy: false,
+    creditBusyKind: null,
+    creditSeq: 0,
     btnCreditIn: null,
     btnCreditOut: null,
     pendingBet: 0,
@@ -1350,26 +1352,90 @@
     return { x: S.cfg.cannon.x, y: S.cfg.cannon.y - D.pivotY * DOCK_SCALE };
   }
 
+  // One request id per click. The server stores it with the move, so a retry
+  // or double tap with the same id never moves credit twice.
+  function creditRequestId() {
+    S.creditSeq += 1;
+    return `fish-${S.sid}${Date.now().toString(36)}-${S.creditSeq.toString(36)}`;
+  }
+
+  function showCreditValues(shown) {
+    if (S.tCredit) fitNumber(S.tCredit, fmt(S.serverBalance), S.creditMaxW);
+    if (typeof shown === 'number') S.shownBalance = shown;
+  }
+
+  async function refreshCreditState() {
+    try {
+      const r = await fetch('/api/fish/state', {
+        headers: { Authorization: 'Bearer ' + apiToken() },
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (typeof d.fishPoints === 'number') {
+        S.serverBalance = d.fishPoints;
+        S.shownBalance = d.fishPoints;
+      }
+      if (typeof d.balance === 'number') S.accountBalance = d.balance;
+      showCreditValues(S.shownBalance);
+    } catch {
+      // Keep the values we already have.
+    }
+  }
+
   // Move money between the shared player account (ETB) and Fish credit.
   // Adding takes 100 points (100 ETB). Taking out sends 200 points (200 ETB).
+  // The number and buttons change at once, then the server answers and the
+  // values are set again from the saved balance. Both buttons stay locked
+  // until that answer arrives.
   async function moveCredit(kind) {
     if (S.creditBusy) return;
+    const points = kind === 'in' ? S.credit.addPoints : S.credit.outPoints;
+    const prevBalance = S.serverBalance;
+    const prevAccount = S.accountBalance;
+    const prevShown = S.shownBalance;
+    const requestId = creditRequestId();
     S.creditBusy = true;
+    S.creditBusyKind = kind;
+
+    // Instant feedback: show the new numbers before the network round trip.
+    if (kind === 'in') {
+      S.serverBalance = prevBalance + points;
+      S.accountBalance = Math.max(0, prevAccount - points * 100);
+    } else {
+      S.serverBalance = Math.max(0, prevBalance - points);
+      S.accountBalance = prevAccount + points * 100;
+    }
+    showCreditValues(S.serverBalance);
+    const clicked = kind === 'in' ? S.btnCreditIn : S.btnCreditOut;
+    if (clicked && clicked.ico) clicked.ico.setText('…');
+
+    const rollback = () => {
+      S.serverBalance = prevBalance;
+      S.accountBalance = prevAccount;
+      showCreditValues(prevShown >= 0 ? prevShown : prevBalance);
+      void refreshCreditState();
+    };
+
     try {
       const r = await fetch(kind === 'in' ? '/api/fish/credit-in' : '/api/fish/credit-out', {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + apiToken() },
+        headers: {
+          Authorization: 'Bearer ' + apiToken(),
+          'Content-Type': 'application/json',
+          'Idempotency-Key': requestId,
+        },
+        body: JSON.stringify({ requestId }),
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
         Sfx.error();
         toast(d.error || 'Could not move credit', '#ff9a8a');
+        rollback();
         return;
       }
       S.serverBalance = Number(d.fishPoints || 0);
       S.accountBalance = Number(d.balance || 0);
-      if (kind === 'in') S.shownBalance = S.serverBalance;
-      if (S.tCredit) fitNumber(S.tCredit, fmt(S.serverBalance), S.creditMaxW);
+      showCreditValues(S.serverBalance);
       Sfx.coins(4);
       toast(
         kind === 'in'
@@ -1381,8 +1447,12 @@
     } catch {
       Sfx.error();
       toast('Connection failed', '#ff9a8a');
+      rollback();
     } finally {
       S.creditBusy = false;
+      S.creditBusyKind = null;
+      if (S.btnCreditIn && S.btnCreditIn.ico) S.btnCreditIn.ico.setText('+' + S.credit.addPoints);
+      if (S.btnCreditOut && S.btnCreditOut.ico) S.btnCreditOut.ico.setText('\u2212' + S.credit.outPoints);
     }
   }
 
@@ -1470,8 +1540,15 @@
 
   function updateHud(dt, time) {
     const c = S.cfg.cannon;
-    if (S.btnCreditIn) S.btnCreditIn.img.setAlpha(S.accountBalance >= S.credit.addPoints * 100 ? 1 : 0.45);
-    if (S.btnCreditOut) S.btnCreditOut.img.setAlpha(S.serverBalance - S.pendingBet >= S.credit.outPoints ? 1 : 0.45);
+    const creditLocked = S.creditBusy;
+    if (S.btnCreditIn) {
+      S.btnCreditIn.disabled = creditLocked;
+      S.btnCreditIn.img.setAlpha(creditLocked ? 0.42 : S.accountBalance >= S.credit.addPoints * 100 ? 1 : 0.45);
+    }
+    if (S.btnCreditOut) {
+      S.btnCreditOut.disabled = creditLocked;
+      S.btnCreditOut.img.setAlpha(creditLocked ? 0.42 : S.serverBalance - S.pendingBet >= S.credit.outPoints ? 1 : 0.45);
+    }
     // credit: goes down at once, counts up on a win
     const target = Math.max(0, S.serverBalance - S.pendingBet);
     if (S.shownBalance !== target) {
@@ -1552,6 +1629,7 @@
       const p = toWorld(e.clientX, e.clientY);
       const b = buttonAt(p);
       if (b) {
+        if (b.disabled) return;
         Sfx.click();
         b.img.setScale(b.base * 0.9);
         S.scene.tweens.add({ targets: b.img, scale: b.base, duration: 160, ease: 'Back.easeOut' });

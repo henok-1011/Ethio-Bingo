@@ -31,10 +31,16 @@ router.get(
   }),
 );
 
+function requestIdOf(req) {
+  const raw = req.get('Idempotency-Key') || req.body?.requestId || '';
+  const value = String(raw || '').trim();
+  return value || null;
+}
+
 router.post(
   '/credit-in',
   asyncHandler(async (req, res) => {
-    const result = await creditFishIn(req.user.id, FISH_CREDIT_IN_POINTS);
+    const result = await creditFishIn(req.user.id, FISH_CREDIT_IN_POINTS, requestIdOf(req));
     pushBalance(req.user.id, result.fishPoints, result.balance);
     emitToUser(req.user.id, 'balance', { balance: result.balance });
     res.json({
@@ -42,6 +48,7 @@ router.post(
       moved: FISH_CREDIT_IN_POINTS,
       fishPoints: result.fishPoints,
       balance: result.balance,
+      replayed: Boolean(result.replayed),
     });
   }),
 );
@@ -49,7 +56,7 @@ router.post(
 router.post(
   '/credit-out',
   asyncHandler(async (req, res) => {
-    const result = await creditFishOut(req.user.id, FISH_CREDIT_OUT_POINTS);
+    const result = await creditFishOut(req.user.id, FISH_CREDIT_OUT_POINTS, requestIdOf(req));
     pushBalance(req.user.id, result.fishPoints, result.balance);
     emitToUser(req.user.id, 'balance', { balance: result.balance });
     res.json({
@@ -57,6 +64,7 @@ router.post(
       moved: FISH_CREDIT_OUT_POINTS,
       fishPoints: result.fishPoints,
       balance: result.balance,
+      replayed: Boolean(result.replayed),
     });
   }),
 );

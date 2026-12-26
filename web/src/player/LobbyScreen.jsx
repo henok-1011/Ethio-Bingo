@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { etb } from '../format.js';
 import Logo from '../components/Logo.jsx';
 import bingoArt from '../assets/bingo-arcade.svg';
@@ -7,6 +7,29 @@ import fishArt from '../assets/fish-arcade.jpg';
 export default function LobbyScreen({ me, onOpen }) {
   const user = me?.user || {};
   const announcement = me?.announcement;
+  const adBodyRef = useRef(null);
+  const [adOverflow, setAdOverflow] = useState(false);
+  const [adAtEnd, setAdAtEnd] = useState(true);
+
+  useEffect(() => {
+    const el = adBodyRef.current;
+    if (!el) return undefined;
+    const update = () => {
+      const overflow = el.scrollHeight > el.clientHeight + 2;
+      setAdOverflow(overflow);
+      setAdAtEnd(!overflow || el.scrollTop + el.clientHeight >= el.scrollHeight - 4);
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    window.addEventListener('resize', update);
+    return () => {
+      el.removeEventListener('scroll', update);
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [announcement?.text, announcement?.imageUrl]);
 
   return (
     <div className="lobby-screen">
@@ -61,16 +84,21 @@ export default function LobbyScreen({ me, onOpen }) {
 
       {announcement?.text ? (
         <section className="lobby-ad" aria-label="ማስታወቂያ">
-          <div className={`lobby-ad-media ${announcement.imageUrl ? 'has-image' : 'no-image'}`}>
-            {announcement.imageUrl ? (
+          {announcement.imageUrl ? (
+            <div className="lobby-ad-media">
               <img className="lobby-ad-image" src={announcement.imageUrl} alt="" />
-            ) : (
-              <span className="lobby-ad-noimg" aria-hidden="true">📣</span>
-            )}
-            <span className="lobby-ad-tag">ማስታወቂያ</span>
-          </div>
-          <div className="lobby-ad-body">
-            <p>{announcement.text}</p>
+            </div>
+          ) : null}
+          <div className="lobby-ad-body-wrap">
+            <div className="lobby-ad-body" ref={adBodyRef}>
+              <span className="lobby-ad-tag">ማስታወቂያ</span>
+              <p>{announcement.text}</p>
+            </div>
+            {adOverflow && !adAtEnd ? (
+              <div className="lobby-ad-more" aria-hidden="true">
+                <span className="lobby-ad-more-pill">▾ ይሸብልሉ</span>
+              </div>
+            ) : null}
           </div>
         </section>
       ) : null}
