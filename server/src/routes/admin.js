@@ -42,6 +42,7 @@ import { BROADCAST_DIR, VOICE_DIR } from '../paths.js';
 import { maskName } from '../util.js';
 import { resolveImageUrl } from '../image-url.js';
 import { getFishSettings, updateFishSettings } from '../fish/settings.js';
+import { getLiveFishSnapshot } from '../fish/rooms.js';
 import { invalidateRtpCache, loadRtp } from '../fish/rng.js';
 
 const router = Router();
@@ -687,6 +688,14 @@ router.post(
 // Fish game difficulty only: win-back percentage (RTP) and stability.
 // Fish users, balances and redemptions are not managed here; Fish uses the
 // shared player account and wallet.
+router.get(
+  '/fish/live',
+  asyncHandler(async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(getLiveFishSnapshot());
+  }),
+);
+
 router.get(
   '/fish/settings',
   asyncHandler(async (_req, res) => {

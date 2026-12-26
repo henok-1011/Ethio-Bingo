@@ -5059,3 +5059,35 @@ td strong {
   font-size: 20px;
   color: var(--gold-2);
 }
+.fish-live-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fish-live-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fish-live-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.fish-live-empty {
+  padding: 14px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px dashed var(--line);
+}
+.fish-live-table {
+  min-width: 480px;
+}
+.fish-live-points {
+  color: var(--gold-2);
+  font-variant-numeric: tabular-nums;
+}

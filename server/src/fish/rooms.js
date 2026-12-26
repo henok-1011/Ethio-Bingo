@@ -725,11 +725,12 @@ async function attach(nsp) {
       const user = await prisma.user.findUnique({ where: { id: payload.uid } });
       if (!user) return next(new Error('unauthorized'));
       if (user.isBanned) return next(new Error('banned'));
-      socket.data.user = { id: user.id, username: fishDisplayName(user), role: user.role };
+      socket.data.user = { id: user.id, username: fishDisplayName(user), handle: user.username || null, role: user.role };
       socket.data.points = Number(user.fishPoints || 0);
       socket.data.accountBalance = Number(user.balance || 0);
       socket.data.bet = 1;
       socket.data.win = 0;
+      socket.data.connectedAt = Date.now();
       socket.data.pendingShots = new Map();
       socket.data.shotTokens = SHOT_TOKEN_BURST;
       socket.data.shotTokenAt = Date.now();
@@ -1089,6 +1090,56 @@ function pushBalance(userId, balance, accountBalance) {
   }
 }
 
+// Pure in-memory snapshot of currently connected Fish players and their
+// active session points for the admin Fish Manager (zero DB queries).
+function getLiveFishSnapshot() {
+  const updatedAt = Date.now();
+  if (!ioRef) {
+    return { onlineCount: 0, tableCount: 0, totalPoints: 0, players: [], updatedAt };
+  }
+
+  const byUser = new Map();
+  for (const [, socket] of ioRef.sockets) {
+    const user = socket.data.user;
+    if (!user) continue;
+    const room = socket.data.room;
+    const mode = room?.mode || 'solo';
+    const connectedAt = Number(socket.data.connectedAt || updatedAt);
+    const prev = byUser.get(user.id);
+    if (prev && prev.mode !== 'solo' && mode === 'solo') continue;
+    if (prev && prev.mode === mode && prev.connectedAt > connectedAt) continue;
+
+    byUser.set(user.id, {
+      userId: user.id,
+      name: user.username,
+      handle: user.handle || null,
+      points: getLiveFishPoints(user.id, socket.data.points),
+      bet: Number(socket.data.bet || 1),
+      mode,
+      tableCode: room && mode !== 'solo' ? room.code : null,
+      seat: typeof socket.data.seat === 'number' ? socket.data.seat : null,
+      connectedAt,
+    });
+  }
+
+  const players = [...byUser.values()].sort(
+    (a, b) => b.points - a.points || a.userId - b.userId,
+  );
+  let tableCount = 0;
+  for (const room of rooms.values()) {
+    if (room.sockets.size > 0) tableCount += 1;
+  }
+  const totalPoints = players.reduce((sum, p) => sum + p.points, 0);
+
+  return {
+    onlineCount: players.length,
+    tableCount,
+    totalPoints,
+    players,
+    updatedAt,
+  };
+}
+
 async function shutdownFish() {
   if (rtpTimer) {
     clearInterval(rtpTimer);
@@ -1117,4 +1168,4 @@ async function shutdownFish() {
   await flushAllFishSessions();
 }
 
-export { attach, kickUser, pushBalance, shutdownFish, BETS, FREE_REFILL };
+export { attach, getLiveFishSnapshot, kickUser, pushBalance, shutdownFish, BETS, FREE_REFILL };
