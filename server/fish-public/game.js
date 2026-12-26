@@ -124,6 +124,9 @@
         S.clock.offset = offset;
         S.clock.bestRtt = rtt;
         S.clock.at = seenAt;
+      } else if (rtt <= S.clock.bestRtt * 1.2) {
+        S.clock.offset = S.clock.offset * 0.7 + offset * 0.3;
+        S.clock.at = seenAt;
       }
     });
   }
@@ -744,6 +747,10 @@
   function dropBullet(b) {
     if (b.gone) return;
     b.gone = true;
+    if (!b.betCleared) {
+      b.betCleared = true;
+      S.pendingBet = Math.max(0, S.pendingBet - b.bet);
+    }
     b.spr.destroy();
     const i = S.bullets.indexOf(b);
     if (i >= 0) S.bullets.splice(i, 1);
@@ -776,8 +783,11 @@
         // The fish was already caught or left the table, or the shot missed it.
         // The shot is still good, so the bullet flies on (cooldown avoids
         // immediate re-claims while still overlapping this fish).
-        (b.ignore || (b.ignore = new Map())).set(fishId, performance.now() + 350);
+        const now = performance.now();
+        (b.ignore || (b.ignore = new Map())).set(fishId, now + 350);
         b.state = 'fly';
+        b.lastAt = now;
+        if (b.waitAt && now - b.waitAt > 350) netFx(b.x, b.y, b.tier);
         b.spr.setVisible(true);
         return;
       }
@@ -811,7 +821,7 @@
       id: S.sid + (S.shotSeq++).toString(36),
       x, y, ang, bet, tier, spr, bounds,
       vx: cos * S.cfg.bulletSpeed, vy: sin * S.cfg.bulletSpeed,
-      state: 'fly', born: now, lastAt: now, acked: false, ignore: null, gone: false,
+      state: 'fly', born: now, lastAt: now, waitAt: 0, acked: false, betCleared: false, ignore: null, gone: false,
     };
     S.bullets.push(b);
     S.pendingBet += bet;
@@ -820,7 +830,10 @@
     const shootMsg = { bet, shotId: b.id, angle: ang, bounds };
     if (Number.isFinite(firedAt)) shootMsg.firedAt = Math.round(firedAt);
     S.socket.emit('shoot', shootMsg, (res) => {
-      S.pendingBet = Math.max(0, S.pendingBet - bet);
+      if (!b.betCleared) {
+        b.betCleared = true;
+        S.pendingBet = Math.max(0, S.pendingBet - bet);
+      }
       if (res && res.ok) {
         S.serverBalance = res.balance;
         b.acked = true;
@@ -851,13 +864,12 @@
 
   function onBulletHit(b, f, now) {
     b.state = 'wait';
+    b.waitAt = now;
     b.spr.setVisible(false);
     netFx(b.x, b.y, b.tier);
     Sfx.hit();
     f.flashUntil = now + 110;
-    // Send the hit at once. The server handles shoot and hit in order, so it
-    // still takes the bet first; waiting here for the shoot answer only added
-    // one more full network round trip before the fish could die.
+    // Send the hit at once without waiting for shoot ack.
     sendHit(b, f.id, serverNowAt(now));
   }
 
@@ -876,7 +888,10 @@
       const b = S.bullets[i];
       const stepDt = Math.min(Math.max(0, (now - (b.lastAt || now)) / 1000), 0.25);
       b.lastAt = now;
-      if (b.state !== 'fly') continue;
+      if (b.state !== 'fly') {
+        if (b.state === 'wait' && b.waitAt && now - b.waitAt > 6000) dropBullet(b);
+        continue;
+      }
       if (now - b.born > ttl) {
         missShot(b);
         continue;
@@ -1029,15 +1044,25 @@
     }
   }
 
+  const endedGhostShots = new Map();
+
   function clearGhosts() {
     for (const o of S.others.values()) destroyOther(o);
     S.others.clear();
     S.othersKey = '';
     for (const b of S.ghost) b.spr.destroy();
     S.ghost.length = 0;
+    endedGhostShots.clear();
   }
 
-  function spawnGhostBullet(o, ang, bounds, dir, tier, by) {
+  function spawnGhostBullet(o, ang, bounds, dir, tier, by, shotId) {
+    if (shotId) {
+      const exp = endedGhostShots.get(shotId);
+      if (exp) {
+        endedGhostShots.delete(shotId);
+        if (exp > performance.now()) return;
+      }
+    }
     const sc = S.scene;
     const c = o.side;
     const cos = Math.cos(dir);
@@ -1056,6 +1081,7 @@
       .setOrigin(86 / 120, 0.5).setRotation(dir).setDepth(16).setScale(0.95);
     if (S.ghost.length >= 120) S.ghost.shift().spr.destroy();
     S.ghost.push({
+      shotId: shotId || null,
       spr, x, y, lx, ly, lvx, lvy,
       diff: o.diff,
       bounds: bounds || { x0: 8, x1: W - 8, y0: 8, y1: H - 8 },
@@ -1085,7 +1111,7 @@
     o.muzzle.setPosition(c.x + Math.cos(dir) * m, c.y + Math.sin(dir) * m)
       .setRotation(Math.random() * 6.28).setScale(0.34 + tier * 0.1).setAlpha(1).setVisible(true);
     S.scene.tweens.add({ targets: o.muzzle, alpha: 0, duration: 100 });
-    spawnGhostBullet(o, ang, d.bounds, dir, tier, d.by);
+    spawnGhostBullet(o, ang, d.bounds, dir, tier, d.by, d.shotId);
   }
 
   function updateGhostBullets(now, dt) {
@@ -1110,12 +1136,19 @@
     }
   }
 
-  // Another player's bullet hit a fish. Everyone sees the net marker at the
-  // fish, the fish flash and hears the hit sound. A catch follows on its own
-  // ('kill'), so this also marks the hit for a fish that got away. The
-  // shooter's bullet on my screen stops here and turns into the web, like my
-  // own bullet does when I hit a fish.
-  function stopGhostAt(by, x, y) {
+  // Another player's bullet hit a fish. Match by exact shotId when present
+  // so fast-moving or bounced shots never leave stray ghost bullets behind.
+  function stopGhostAt(by, x, y, shotId) {
+    if (shotId) {
+      const exactIdx = S.ghost.findIndex((b) => b.shotId === shotId);
+      if (exactIdx >= 0) {
+        S.ghost[exactIdx].spr.destroy();
+        S.ghost.splice(exactIdx, 1);
+        return;
+      }
+      if (endedGhostShots.size > 120) endedGhostShots.clear();
+      endedGhostShots.set(shotId, performance.now() + 5000);
+    }
     let best = -1;
     let bestD = 500; // farther bullets are not this hit
     for (let i = 0; i < S.ghost.length; i++) {
@@ -1149,7 +1182,7 @@
       y = lp.y;
     }
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    stopGhostAt(d.by, x, y);
+    stopGhostAt(d.by, x, y, d.shotId);
     netFx(x, y, tierOf(Number(d.bet)));
     Sfx.hit();
   }

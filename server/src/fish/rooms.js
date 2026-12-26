@@ -38,9 +38,13 @@ import {
   FISH_CREDIT_IN_POINTS,
   FISH_CREDIT_OUT_POINTS,
   fishDisplayName,
-  fishBet,
-  fishWin,
-  fishRefund,
+  acquireFishSession,
+  releaseFishSession,
+  sessionBet,
+  sessionWin,
+  sessionRefund,
+  flushAllFishSessions,
+  getLiveFishPoints,
 } from './wallet.js';
 
 const BETS = [1, 2, 5, 10, 20, 50, 100];
@@ -89,9 +93,10 @@ const WASH_BOOST = {
 };
 // Old wave swimming speed: 1900 world px in 10500 ms.
 const WAVE_SPEED = (1600 + 300) / 10500;
-const SHOT_MIN_INTERVAL_MS = 70;
+const SHOT_TOKEN_REFILL_MS = 135; // sustained cap above 160 ms client cadence
+const SHOT_TOKEN_BURST = 6;       // allows short mobile TCP/frame jitter bursts without dropping shots
 const SHOT_TTL_MS = 20000; // bullets bounce off walls until they hit a fish (safety cap 20 s)
-const MAX_LAG_REWIND_MS = 800; // longest phone-to-server delay a hit can correct for
+const MAX_LAG_REWIND_MS = 1200; // longest phone-to-server delay a hit can correct for
 const MAX_PENDING_SHOTS = 100;
 const FIRE_INTERVAL_MS = 160; // what the client uses for hold-to-fire
 const MAX_BULLETS = 30; // bullets one player may have in flight
@@ -724,7 +729,8 @@ async function attach(nsp) {
       socket.data.bet = 1;
       socket.data.win = 0;
       socket.data.pendingShots = new Map();
-      socket.data.lastShotAt = 0;
+      socket.data.shotTokens = SHOT_TOKEN_BURST;
+      socket.data.shotTokenAt = Date.now();
       next();
     } catch (err) {
       next(new Error('auth failed'));
@@ -733,6 +739,19 @@ async function attach(nsp) {
 
   nsp.on('connection', async (socket) => {
     const user = socket.data.user;
+    let walletState;
+    try {
+      walletState = await acquireFishSession(user.id);
+    } catch (err) {
+      console.error('[game] wallet init error:', err);
+      socket.disconnect(true);
+      return;
+    }
+    if (socket.disconnected) {
+      await releaseFishSession(user.id);
+      return;
+    }
+
     const room = createRoom(`solo:${user.id}:${socket.id}`, 'solo');
     socket.join(room.id);
     socket.data.room = room;
@@ -740,12 +759,8 @@ async function attach(nsp) {
     socket.data.seat = 0;
     room.sockets.add(socket.id);
 
-    const fresh = await prisma.user.findUnique({
-      where: { id: user.id },
-      select: { fishPoints: true, balance: true },
-    });
-    socket.data.points = Number(fresh?.fishPoints || 0);
-    socket.data.accountBalance = Number(fresh?.balance || 0);
+    socket.data.points = walletState.fishPoints;
+    socket.data.accountBalance = walletState.balance;
     socket.emit('init', {
       ...seatWire(room),
       ...ownWire(socket),
@@ -806,11 +821,10 @@ async function attach(nsp) {
       if (typeof cb === 'function') cb(Date.now());
     });
 
-    const handleShoot = async (msg, cb, receivedAt) => {
+    const handleShoot = (msg, cb, receivedAt) => {
       const pending = socket.data.pendingShots;
       const roomId = socket.data.roomId;
       let shotId = null;
-      let settleReady = null;
       try {
         const bet = Number(msg && msg.bet);
         shotId = msg && typeof msg.shotId === 'string' ? msg.shotId.slice(0, 24) : null;
@@ -822,7 +836,11 @@ async function attach(nsp) {
         }
 
         const now = receivedAt;
-        if (now - socket.data.lastShotAt < SHOT_MIN_INTERVAL_MS) {
+        const refill = Math.max(0, now - (socket.data.shotTokenAt || now)) / SHOT_TOKEN_REFILL_MS;
+        const tokens = Math.min(SHOT_TOKEN_BURST, (socket.data.shotTokens ?? SHOT_TOKEN_BURST) + refill);
+        socket.data.shotTokenAt = now;
+        if (tokens < 1) {
+          socket.data.shotTokens = tokens;
           shotId = null;
           return cb({ error: 'Too fast' });
         }
@@ -834,28 +852,17 @@ async function attach(nsp) {
             return cb({ error: 'Too many shots in flight' });
           }
         }
-        socket.data.lastShotAt = now;
+        socket.data.shotTokens = tokens - 1;
         const firedAt = clampClientTime(msg && msg.firedAt, now);
 
-        // Each shot charges independently. A hit for this shot waits only for
-        // this shot's bet write, not for other shots or kills in a queue.
-        const shot = { bet, at: now, firedAt, angle, bounds, paid: false, ready: null };
-        shot.ready = new Promise((resolve) => { settleReady = resolve; });
-        pending.set(shotId, shot);
-        let balance;
-        try {
-          balance = await fishBet(user.id, bet);
-        } catch (err) {
-          settleReady(false);
-          throw err;
+        // Synchronous session debit: zero DB locks or waits per bullet.
+        const betRes = sessionBet(user.id, bet);
+        if (!betRes.ok) {
+          shotId = null;
+          return cb({ error: betRes.reason || 'Not enough points' });
         }
-        if (balance === null) {
-          if (pending.get(shotId) === shot) pending.delete(shotId);
-          settleReady(false);
-          return cb({ error: 'Not enough points' });
-        }
-        shot.paid = true;
-        settleReady(true);
+        const balance = betRes.balance;
+        pending.set(shotId, { bet, at: now, firedAt, angle, bounds, paid: true });
         rng.recordBet(bet);
         socket.data.points = balance;
         socket.data.bet = bet;
@@ -865,9 +872,8 @@ async function attach(nsp) {
         broadcastPlayer(socket);
         // Other players at the table draw this shot from the shooter's side
         // station and bounce it inside the shooter's screen bounds.
-        socket.to(roomId).emit('shot', { by: user.username, seat: socket.data.seat, angle, bet, bounds });
+        socket.to(roomId).emit('shot', { shotId, by: user.username, seat: socket.data.seat, angle, bet, bounds });
       } catch (err) {
-        if (settleReady) settleReady(false);
         if (shotId) pending.delete(shotId);
         console.error('[game] shoot error:', err);
         cb({ error: 'Server error' });
@@ -888,10 +894,10 @@ async function attach(nsp) {
     socket.on('miss', (msg) => handleMiss(msg));
     socket.on('hit', (msg, cb) => {
       if (typeof cb !== 'function') return;
-      handleHit(msg, cb);
+      handleHit(msg, cb, Date.now());
     });
 
-    const handleHit = async (msg, cb) => {
+    const handleHit = (msg, cb, receivedAt) => {
       try {
         const room = socket.data.room;
         if (!room) return cb({ error: 'Unknown shot' });
@@ -902,29 +908,20 @@ async function attach(nsp) {
         if (!shotId || !pending.has(shotId)) return cb({ error: 'Unknown shot' });
 
         const shot = pending.get(shotId);
-        if (!shot) return cb({ error: 'Unknown shot' });
-        // A hit can arrive before its own bet write has finished. Wait only
-        // for this shot's charge, then check again that no miss, disconnect
-        // or other event took this shot while waiting.
-        if (!shot.paid) await shot.ready;
-        if (pending.get(shotId) !== shot || !shot.paid) return cb({ error: 'Unknown shot' });
-        const now = Date.now();
+        if (!shot || !shot.paid) return cb({ error: 'Unknown shot' });
+        const now = receivedAt;
         if (now - shot.at > SHOT_TTL_MS) {
           pending.delete(shotId);
           return cb({ error: 'Shot expired' });
         }
 
-        // `gone` = this claim does not count, the bullet stays alive.
-        // A shot must be paid for before it can catch anything.
-        if (!shot.paid) return cb({ kill: false, gone: true });
         const fish = room.fishes.get(fishId);
         if (!fish || fish.dead) return cb({ kill: false, gone: true });
 
         // Check the fish where the shooter saw it when the bullet touched it.
         // That time comes from the phone's synced clock and is kept within
         // MAX_LAG_REWIND_MS of the server clock, so a slow mobile network
-        // does not make a real hit miss. The RTP cache is already loaded, so
-        // the check and the kill below run with no await between them.
+        // does not make a real hit miss. Zero awaits run between check and kill.
         const firedAt = shot.firedAt || shot.at;
         let hitAt = clampClientTime(msg && msg.hitAt, now);
         hitAt = Math.max(hitAt, firedAt);
@@ -968,8 +965,8 @@ async function attach(nsp) {
 
         if (!rng.rollKill(outcome.killMult)) {
           // The fish got away. Everyone still sees where this shot hit it.
-          // x/y let the other clients stop the shooter's bullet at the fish.
-          socket.to(roomId).emit('hitfx', { by: user.username, fishId: fish.id, bet: shot.bet, kill: false, x: pos.x, y: pos.y });
+          // shotId + x/y let other clients stop the exact ghost bullet at impact.
+          socket.to(roomId).emit('hitfx', { shotId, by: user.username, fishId: fish.id, bet: shot.bet, kill: false, x: pos.x, y: pos.y });
           return cb({ kill: false });
         }
 
@@ -998,19 +995,20 @@ async function attach(nsp) {
           chain,
           isVariable: fish.multMin != null && fish.multMax != null,
         };
-        // Tablemates learn about the hit and the kill here; the shooter gets
-        // the kill in the ack and already saw the hit marker on their screen.
-        socket.to(roomId).emit('hitfx', { by: user.username, fishId: fish.id, bet: shot.bet, kill: true, x: pos.x, y: pos.y });
-        socket.to(roomId).emit('kill', result);
 
         const note = chain.length
           ? `${fishType.name} x${ownMult} + ${chain.length} more`
           : `${fishType.name} x${ownMult}`;
-        const balance = await fishWin(user.id, payout, note);
+        const balance = sessionWin(user.id, payout, note) ?? Number(socket.data.points || 0) + payout;
         socket.data.points = balance;
         socket.data.win = payout;
-        broadcastPlayer(socket);
+
+        // Notify tablemates and shooter immediately in lockstep without waiting
+        // on background DB ledger writes.
+        socket.to(roomId).emit('hitfx', { shotId, by: user.username, fishId: fish.id, bet: shot.bet, kill: true, x: pos.x, y: pos.y });
+        socket.to(roomId).emit('kill', result);
         cb({ kill: true, balance, ...result });
+        broadcastPlayer(socket);
       } catch (err) {
         console.error('[game] hit error:', err);
         cb({ error: 'Server error' });
@@ -1019,8 +1017,7 @@ async function attach(nsp) {
 
     socket.on('disconnect', async () => {
       leaveCurrentRoom(socket);
-      // Give back bets for bullets that were still flying. No roll happened
-      // for them, so this cannot be used to win anything.
+      // Give back bets for bullets that were still flying, then flush ledger to DB.
       try {
         const now = Date.now();
         let refund = 0;
@@ -1029,10 +1026,14 @@ async function attach(nsp) {
         }
         socket.data.pendingShots.clear();
         if (refund > 0) {
-          await fishRefund(user.id, refund, 'Shots in flight at disconnect');
+          sessionRefund(user.id, refund, 'Shots in flight at disconnect');
         }
       } catch (err) {
         console.error('[game] refund error:', err);
+      } finally {
+        await releaseFishSession(user.id).catch((err) => {
+          console.error('[game] session release error:', err);
+        });
       }
     });
   });
@@ -1052,14 +1053,43 @@ function kickUser(userId, reason = 'Your account has been banned.') {
 
 function pushBalance(userId, balance, accountBalance) {
   if (!ioRef) return;
+  const liveBalance = getLiveFishPoints(userId, balance);
   for (const [, socket] of ioRef.sockets) {
     if (socket.data.user && socket.data.user.id === userId) {
-      socket.data.points = balance;
+      socket.data.points = liveBalance;
       if (accountBalance !== undefined) socket.data.accountBalance = accountBalance;
-      socket.emit('balance', { balance, accountBalance });
+      socket.emit('balance', { balance: liveBalance, accountBalance });
       broadcastPlayer(socket);
     }
   }
 }
 
-export { attach, kickUser, pushBalance, BETS, FREE_REFILL };
+async function shutdownFish() {
+  if (rtpTimer) {
+    clearInterval(rtpTimer);
+    rtpTimer = null;
+  }
+  if (ioRef) {
+    const now = Date.now();
+    for (const [, socket] of ioRef.sockets) {
+      const pending = socket.data.pendingShots;
+      const user = socket.data.user;
+      if (!pending || !user) continue;
+      let refund = 0;
+      for (const s of pending.values()) {
+        if (s.paid && now - s.at <= SHOT_TTL_MS) refund += s.bet;
+      }
+      pending.clear();
+      if (refund > 0) sessionRefund(user.id, refund, 'Shots in flight at shutdown');
+    }
+  }
+  for (const room of [...rooms.values()]) {
+    clearInterval(room.timer);
+    if (room.emptyTimer) clearTimeout(room.emptyTimer);
+    room.emptyTimer = null;
+    rooms.delete(room.id);
+  }
+  await flushAllFishSessions();
+}
+
+export { attach, kickUser, pushBalance, shutdownFish, BETS, FREE_REFILL };

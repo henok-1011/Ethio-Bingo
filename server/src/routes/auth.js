@@ -16,6 +16,8 @@ export { referralLinkFor };
 import { createRegisteredUser } from '../registration-bonus.js';
 import { sendRegistrationBonusMessage } from '../telegram.js';
 
+import { getLiveFishPoints } from '../fish/wallet.js';
+
 const router = Router();
 
 // Mobile carriers put thousands of Telegram players behind a handful of NAT
@@ -58,7 +60,7 @@ function publicUser(user) {
     phone: user.phone,
     balance: user.balance,
     bonusBalance: user.bonusBalance,
-    fishPoints: user.fishPoints,
+    fishPoints: getLiveFishPoints(user.id, user.fishPoints),
     derash: user.derash,
     role: user.role,
     referredByAgentId: user.referredByAgentId,

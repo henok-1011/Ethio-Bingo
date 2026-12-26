@@ -22,7 +22,7 @@ import adminRouter from './routes/admin.js';
 import agentRouter from './routes/agent.js';
 import relayRouter from './routes/relay.js';
 import fishRouter from './fish/routes.js';
-import { attach as attachFish } from './fish/rooms.js';
+import { attach as attachFish, shutdownFish } from './fish/rooms.js';
 import { loadFishSettings } from './fish/settings.js';
 import { relayConfigured, startRelayMonitor } from './relay.js';
 import { sendAdminAlert } from './alerts.js';
@@ -207,19 +207,16 @@ async function main() {
   });
 }
 
-process.on('SIGINT', async () => {
+async function shutdown() {
   stopTelegramBot();
   server.close();
+  await shutdownFish().catch((err) => console.error('[fish] shutdown flush error:', err));
   await prisma.$disconnect();
   process.exit(0);
-});
+}
 
-process.on('SIGTERM', async () => {
-  stopTelegramBot();
-  server.close();
-  await prisma.$disconnect();
-  process.exit(0);
-});
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 
 main().catch(async (err) => {
   console.error('[server] failed to start', err);

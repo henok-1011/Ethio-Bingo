@@ -8,6 +8,7 @@ import {
   creditFishIn,
   creditFishOut,
   fishDisplayName,
+  flushUserFishSession,
 } from './wallet.js';
 import { pushBalance } from './rooms.js';
 import { emitToUser } from '../realtime.js';
@@ -19,12 +20,17 @@ router.get(
   '/state',
   asyncHandler(async (req, res) => {
     if (req.user.isBanned) throw new AppError('This account is banned.', 403);
+    await flushUserFishSession(req.user.id);
+    const fresh = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { fishPoints: true, balance: true, bonusBalance: true },
+    });
     res.json({
       id: req.user.id,
       name: fishDisplayName(req.user),
-      fishPoints: req.user.fishPoints,
-      balance: req.user.balance,
-      bonusBalance: req.user.bonusBalance,
+      fishPoints: fresh ? fresh.fishPoints : req.user.fishPoints,
+      balance: fresh ? fresh.balance : req.user.balance,
+      bonusBalance: fresh ? fresh.bonusBalance : req.user.bonusBalance,
       role: req.user.role,
       credit: { addPoints: FISH_CREDIT_IN_POINTS, outPoints: FISH_CREDIT_OUT_POINTS },
     });
@@ -72,6 +78,7 @@ router.post(
 router.get(
   '/history',
   asyncHandler(async (req, res) => {
+    await flushUserFishSession(req.user.id);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
     const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
     const where = {

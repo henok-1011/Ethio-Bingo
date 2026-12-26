@@ -13,6 +13,8 @@ import { referralLinkFor } from './auth.js';
 import { getStreakSummary, revealStreak } from '../streak.js';
 import { depositBonusPercent } from '../deposit-bonus.js';
 
+import { getLiveFishPoints } from '../fish/wallet.js';
+
 const router = Router();
 router.use(requirePlayer);
 
@@ -51,7 +53,7 @@ router.get(
         phone: req.user.phone,
         balance: req.user.balance,
         bonusBalance: req.user.bonusBalance,
-        fishPoints: req.user.fishPoints,
+        fishPoints: getLiveFishPoints(req.user.id, req.user.fishPoints),
         derash: req.user.derash,
         role: req.user.role,
         isBanned: req.user.isBanned,
