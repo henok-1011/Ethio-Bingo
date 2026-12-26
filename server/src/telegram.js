@@ -594,7 +594,9 @@ async function runBroadcastVideo(job, users, caption, staffId, videoPath, delete
             await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
             continue;
           }
-          if (result.status === 403 || result.status === 429) break;
+          // Bad or blocked chats, and rate limits that stay after one retry,
+          // are per-user failures. Keep sending to the other users.
+          if (result.status === 400 || result.status === 403 || result.status === 429) break;
           throw new Error(result.description || `Telegram rejected the video (${result.status}).`);
         }
         if (delivered) job.sent += 1;
@@ -654,9 +656,13 @@ export async function startBroadcastVideo(caption, staffId, videoPath, { deleteF
 
   let users;
   try {
+    // Newest players first: old seeded demo accounts have fake chat ids that
+    // Telegram rejects. The first real chat receives the one video upload,
+    // and every other user gets the returned file_id.
     users = await prisma.user.findMany({
       where: { isBanned: false },
       select: { telegramId: true },
+      orderBy: { createdAt: 'desc' },
     });
   } catch (err) {
     job.status = 'failed';
