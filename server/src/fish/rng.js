@@ -28,8 +28,8 @@ function getVolatility() {
   return cached.volatility;
 }
 
-async function loadRtp() {
-  if (Date.now() - cached.at < CACHE_MS) return cached.rtp;
+async function loadRtp(force = false) {
+  if (!force && Date.now() - cached.at < CACHE_MS) return cached.rtp;
   try {
     const settings = await loadFishSettings();
     cached = {
@@ -90,8 +90,9 @@ function resolveEffectiveMult(fishType) {
 }
 
 // The main kill check. `totalMult` is everything this hit will pay if it
-// kills, as a multiple of the bet. Call `await loadRtp()` first; the rest is
-// synchronous so check, roll and mark-dead happen without a gap.
+// kills, as a multiple of the bet. The settings cache is loaded at startup,
+// refreshed in the background and reloaded on an admin change, so a hit does
+// not wait for a database read.
 function rollKill(totalMult) {
   const allowance = getTableStateAllowance();
   const p = Math.min(1.0, (cached.rtp * allowance) / totalMult);

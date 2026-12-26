@@ -91,6 +91,7 @@ const WASH_BOOST = {
 const WAVE_SPEED = (1600 + 300) / 10500;
 const SHOT_MIN_INTERVAL_MS = 70;
 const SHOT_TTL_MS = 20000; // bullets bounce off walls until they hit a fish (safety cap 20 s)
+const MAX_LAG_REWIND_MS = 800; // longest phone-to-server delay a hit can correct for
 const MAX_PENDING_SHOTS = 100;
 const FIRE_INTERVAL_MS = 160; // what the client uses for hold-to-fire
 const MAX_BULLETS = 30; // bullets one player may have in flight
@@ -108,6 +109,7 @@ const FREE_REFILL = false;
 
 const rooms = new Map();
 let ioRef = null;
+let rtpTimer = null;
 
 // ---------- Room lifecycle ----------
 
@@ -634,13 +636,23 @@ function fishWire(f) {
     path: f.path,
     duration: f.duration,
     elapsed: Date.now() - f.born, // negative while a school member waits its turn
+    bornAt: f.born, // server clock time of the same moment, for lag compensation
   };
 }
 
-function fishPos(fish, now) {
-  const u = (now - fish.born) / fish.duration;
+function fishPos(fish, when) {
+  const u = (when - fish.born) / fish.duration;
   if (u < 0 || u > 1) return null;
   return pointAt(fish.path, u);
+}
+
+// A phone can report when it fired or hit the fish. Keep that time inside a
+// short window around the server clock so a client cannot rewind the table far.
+function clampClientTime(value, now) {
+  if (value === null || value === undefined || value === '') return now;
+  const t = Number(value);
+  if (!Number.isFinite(t)) return now;
+  return Math.min(now, Math.max(now - MAX_LAG_REWIND_MS, t));
 }
 
 function tick(room) {
@@ -688,6 +700,14 @@ function tick(room) {
 
 async function attach(nsp) {
   ioRef = nsp;
+  // Load the payout settings once, then refresh them away from the hit path.
+  await rng.loadRtp(true);
+  if (!rtpTimer) {
+    rtpTimer = setInterval(() => {
+      rng.loadRtp(true).catch((err) => console.error('[fish/rng] refresh failed:', err.message));
+    }, 10_000);
+    rtpTimer.unref?.();
+  }
   await restoreCodeTables();
 
   nsp.use(async (socket, next) => {
@@ -730,6 +750,7 @@ async function attach(nsp) {
       ...seatWire(room),
       ...ownWire(socket),
       user: { username: user.username, role: user.role },
+      serverNow: Date.now(), // lets the client seed its clock before the first ping
       balance: socket.data.points,
       accountBalance: socket.data.accountBalance,
       credit: { addPoints: FISH_CREDIT_IN_POINTS, outPoints: FISH_CREDIT_OUT_POINTS },
@@ -780,8 +801,23 @@ async function attach(nsp) {
       broadcastPlayer(socket);
     });
 
-    socket.on('shoot', async (msg, cb) => {
-      if (typeof cb !== 'function') return;
+    // Shoot, hit and miss must be handled in the order the phone sent them.
+    // The phone now sends `hit` at once, without waiting for the `shoot`
+    // answer; this queue still charges the bet before the hit is checked.
+    let fishQueue = Promise.resolve();
+    const enqueue = (task) => {
+      fishQueue = fishQueue
+        .then(task)
+        .catch((err) => console.error('[game] fish queue error:', err));
+      return fishQueue;
+    };
+
+    // Small clock reply so the phone can line up its draw clock with this one.
+    socket.on('time', (_msg, cb) => {
+      if (typeof cb === 'function') cb(Date.now());
+    });
+
+    const handleShoot = async (msg, cb, receivedAt) => {
       const pending = socket.data.pendingShots;
       const roomId = socket.data.roomId;
       let shotId = null;
@@ -795,7 +831,7 @@ async function attach(nsp) {
           return cb({ error: 'Bad shot' });
         }
 
-        const now = Date.now();
+        const now = receivedAt;
         if (now - socket.data.lastShotAt < SHOT_MIN_INTERVAL_MS) {
           shotId = null;
           return cb({ error: 'Too fast' });
@@ -809,8 +845,9 @@ async function attach(nsp) {
           }
         }
         socket.data.lastShotAt = now;
+        const firedAt = clampClientTime(msg && msg.firedAt, now);
 
-        pending.set(shotId, { bet, at: now, angle, bounds, paid: false });
+        pending.set(shotId, { bet, at: now, firedAt, angle, bounds, paid: false });
         const balance = await fishBet(user.id, bet);
         if (balance === null) {
           pending.delete(shotId);
@@ -833,17 +870,27 @@ async function attach(nsp) {
         console.error('[game] shoot error:', err);
         cb({ error: 'Server error' });
       }
-    });
+    };
 
     // The player reports that a bullet left the table without a catch.
     // Close the shot: the bet is lost and the shot cannot catch a fish later.
-    socket.on('miss', (msg) => {
+    const handleMiss = (msg) => {
       const shotId = msg && typeof msg.shotId === 'string' ? msg.shotId.slice(0, 24) : null;
       if (shotId) socket.data.pendingShots.delete(shotId);
+    };
+
+    socket.on('shoot', (msg, cb) => {
+      if (typeof cb !== 'function') return;
+      const receivedAt = Date.now();
+      enqueue(() => handleShoot(msg, cb, receivedAt));
+    });
+    socket.on('miss', (msg) => enqueue(() => handleMiss(msg)));
+    socket.on('hit', (msg, cb) => {
+      if (typeof cb !== 'function') return;
+      enqueue(() => handleHit(msg, cb));
     });
 
-    socket.on('hit', async (msg, cb) => {
-      if (typeof cb !== 'function') return;
+    const handleHit = async (msg, cb) => {
       try {
         const room = socket.data.room;
         if (!room) return cb({ error: 'Unknown shot' });
@@ -852,11 +899,6 @@ async function attach(nsp) {
         const fishId = Number(msg && msg.fishId);
         const pending = socket.data.pendingShots;
         if (!shotId || !pending.has(shotId)) return cb({ error: 'Unknown shot' });
-
-        // Refresh the cached RTP first. After this line the handler has no
-        // `await` until the fish is marked dead, so two hits can never both
-        // win the same fish.
-        await rng.loadRtp();
 
         const shot = pending.get(shotId);
         if (!shot) return cb({ error: 'Unknown shot' });
@@ -871,18 +913,24 @@ async function attach(nsp) {
         if (!shot.paid) return cb({ kill: false, gone: true });
         const fish = room.fishes.get(fishId);
         if (!fish || fish.dead) return cb({ kill: false, gone: true });
-        // Any fish that shows on the shooter's screen can be hit, also near
-        // the screen edges (where the wide phone view shows extra water).
-        // A fish that is off the screen cannot be hit.
+
+        // Check the fish where the shooter saw it when the bullet touched it.
+        // That time comes from the phone's synced clock and is kept within
+        // MAX_LAG_REWIND_MS of the server clock, so a slow mobile network
+        // does not make a real hit miss. The RTP cache is already loaded, so
+        // the check and the kill below run with no await between them.
+        const firedAt = shot.firedAt || shot.at;
+        let hitAt = clampClientTime(msg && msg.hitAt, now);
+        hitAt = Math.max(hitAt, firedAt);
         const seat = typeof socket.data.seat === 'number' && CANNONS[socket.data.seat] ? socket.data.seat : 0;
-        const pos = fishPos(fish, now);
+        const pos = fishPos(fish, hitAt);
         if (!pos || !onShooterScreen(pos, seat)) return cb({ kill: false, gone: true });
 
         // The bullet needs time to fly (including wall bounces) and must pass
         // near the fish along the bounced path in the shooter's local view.
         const fishType = FISH_TYPES[fish.type];
         const localPos = localOf(pos, seat);
-        const elapsedMs = Math.max(0, now - shot.at);
+        const elapsedMs = Math.max(0, hitAt - firedAt);
         const maxDist = ((elapsedMs / 1000) + 0.65) * BULLET_SPEED + fish.radius + 150;
         const tol = Math.max(fish.radius, (fishType.len || fish.radius * 2) * 0.48) + 85;
         const ray = checkBouncedRay(shot.angle, localPos, shot.bounds, maxDist, tol, CANNON);
@@ -904,7 +952,7 @@ async function attach(nsp) {
           const live = [];
           for (const f of room.fishes.values()) {
             if (f.dead) continue;
-            const p = fishPos(f, now);
+            const p = fishPos(f, hitAt);
             if (p && onShooterScreen(p, seat)) live.push({ id: f.id, type: f.type, dead: false, pos: p, ref: f });
           }
           chainTargets = findChainTargets(live, { id: fish.id, pos }, fishType.aoe, fishType.wholeTable);
@@ -961,7 +1009,7 @@ async function attach(nsp) {
         console.error('[game] hit error:', err);
         cb({ error: 'Server error' });
       }
-    });
+    };
 
     socket.on('disconnect', async () => {
       leaveCurrentRoom(socket);

@@ -42,7 +42,7 @@ import { BROADCAST_DIR, VOICE_DIR } from '../paths.js';
 import { maskName } from '../util.js';
 import { resolveImageUrl } from '../image-url.js';
 import { getFishSettings, updateFishSettings } from '../fish/settings.js';
-import { invalidateRtpCache } from '../fish/rng.js';
+import { invalidateRtpCache, loadRtp } from '../fish/rng.js';
 
 const router = Router();
 router.use(requireStaff('admin'));
@@ -716,6 +716,7 @@ router.put(
     if (!Object.keys(patch).length) throw new AppError('Send a win-back percentage or stability value.');
     const updated = await updateFishSettings(patch, req.staff.sid);
     invalidateRtpCache();
+    await loadRtp(true);
     res.json(updated);
   }),
 );

@@ -76,6 +76,7 @@
     shownBalance: -1,
     lastWin: 0,
     shownWin: -1,
+    clock: { offset: null, bestRtt: Infinity, at: 0 }, // local perf clock -> server clock
     mode: 'solo',
     code: null,
     players: [],
@@ -99,6 +100,33 @@
     firstShot: false,
     lastNoCredit: 0,
   };
+
+  // Estimate the server clock with a small ping. Fish positions and hit times
+  // use this clock, so the server checks the fish where the player saw it.
+  function serverNowAt(perfNow = performance.now()) {
+    return S.clock.offset == null ? null : perfNow + S.clock.offset;
+  }
+
+  let clockTimer = 0;
+  function syncClock() {
+    const sock = S.socket;
+    if (!sock || !sock.connected) return;
+    const t0 = performance.now();
+    sock.emit('time', null, (serverNow) => {
+      const t1 = performance.now();
+      const s = Number(serverNow);
+      const rtt = t1 - t0;
+      if (!Number.isFinite(s) || rtt < 0 || rtt > 5000) return;
+      const offset = s - (t0 + t1) / 2;
+      const seenAt = performance.now();
+      const stale = S.clock.offset == null || seenAt - S.clock.at > 20000;
+      if (stale || rtt <= S.clock.bestRtt) {
+        S.clock.offset = offset;
+        S.clock.bestRtt = rtt;
+        S.clock.at = seenAt;
+      }
+    });
+  }
 
   // Remember the shared table in this tab, so a reload or a short connection
   // loss puts the player back at the same table.
@@ -588,9 +616,12 @@
       .setDepth(10 + (TIER_DEPTH[w.tier] || 0) * 0.5 + (w.id % 400) * 0.001)
       .setVisible(false);
     spr.play({ key: 'swim_' + w.type, startFrame: Math.floor(Math.random() * meta.frames) });
+    const elapsed = Number.isFinite(Number(w.elapsed)) ? Number(w.elapsed) : 0;
+    const bornAt = Number.isFinite(Number(w.bornAt)) ? Number(w.bornAt) : null;
     const f = {
       id: w.id, type: w.type, tier: w.tier, mult: w.mult,
-      wp: w.path, path: localPath(w.path), duration: w.duration, born: performance.now() - w.elapsed,
+      wp: w.path, path: localPath(w.path), duration: w.duration,
+      born: performance.now() - elapsed, bornAt,
       spr, shadow, rad, seg: Math.max(0, len * 0.44 - rad),
       x: -999, y: -999, ang: 0, on: false, dead: false,
       side: SIDE_VIEW.has(w.type), upright: UPRIGHT_VIEW.has(w.type),
@@ -623,8 +654,11 @@
   }
 
   function updateFish(now, time) {
+    const sNow = serverNowAt(now);
     for (const f of S.fishes.values()) {
-      const u = (now - f.born) / f.duration;
+      const u = f.bornAt != null && sNow != null
+        ? (sNow - f.bornAt) / f.duration
+        : (now - f.born) / f.duration;
       if (u >= 1) {
         destroyFish(f);
         continue;
@@ -732,8 +766,10 @@
     };
   }
 
-  function sendHit(b, fishId) {
-    S.socket.emit('hit', { shotId: b.id, fishId }, (res) => {
+  function sendHit(b, fishId, hitAt) {
+    const msg = { shotId: b.id, fishId };
+    if (Number.isFinite(hitAt)) msg.hitAt = Math.round(hitAt);
+    S.socket.emit('hit', msg, (res) => {
       if (b.gone) return;
       if (!res || res.error) return dropBullet(b);
       if (res.gone) {
@@ -769,23 +805,25 @@
     const x = c.x + cos * mouth;
     const y = c.y + sin * mouth;
     const bounds = bounceBounds();
+    const firedAt = serverNowAt(now);
     const spr = sc.add.image(x, y, 'ui', 'bullet_' + tier).setOrigin(86 / 120, 0.5).setRotation(ang).setDepth(16).setScale(1.25);
     const b = {
       id: S.sid + (S.shotSeq++).toString(36),
       x, y, ang, bet, tier, spr, bounds,
       vx: cos * S.cfg.bulletSpeed, vy: sin * S.cfg.bulletSpeed,
-      state: 'fly', born: now, lastAt: now, acked: false, waitFish: null, ignore: null, gone: false,
+      state: 'fly', born: now, lastAt: now, acked: false, ignore: null, gone: false,
     };
     S.bullets.push(b);
     S.pendingBet += bet;
     S.nextFireAt = now + S.cfg.fireIntervalMs;
 
-    S.socket.emit('shoot', { bet, shotId: b.id, angle: ang, bounds }, (res) => {
+    const shootMsg = { bet, shotId: b.id, angle: ang, bounds };
+    if (Number.isFinite(firedAt)) shootMsg.firedAt = Math.round(firedAt);
+    S.socket.emit('shoot', shootMsg, (res) => {
       S.pendingBet = Math.max(0, S.pendingBet - bet);
       if (res && res.ok) {
         S.serverBalance = res.balance;
         b.acked = true;
-        if (b.waitFish != null && !b.gone) sendHit(b, b.waitFish);
       } else {
         dropBullet(b);
         if (res && res.error === 'Not enough points') noCredit();
@@ -817,8 +855,10 @@
     netFx(b.x, b.y, b.tier);
     Sfx.hit();
     f.flashUntil = now + 110;
-    if (b.acked) sendHit(b, f.id);
-    else b.waitFish = f.id; // the hit is sent when the server has taken the bet
+    // Send the hit at once. The server handles shoot and hit in order, so it
+    // still takes the bet first; waiting here for the shoot answer only added
+    // one more full network round trip before the fish could die.
+    sendHit(b, f.id, serverNowAt(now));
   }
 
   function reflectInBox(b, xKey, yKey, vxKey, vyKey, box) {
@@ -1963,12 +2003,29 @@
   function connect() {
     const socket = io('/fish', { auth: { token: apiToken() }, transports: ['websocket', 'polling'] });
     S.socket = socket;
+    socket.on('connect', () => {
+      S.clock.bestRtt = Infinity;
+      syncClock();
+    });
+    if (!clockTimer) {
+      clockTimer = setInterval(syncClock, 4000);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) syncClock();
+      });
+    }
 
     socket.on('init', (d) => {
       clearTable();
       S.types = d.fishTypes;
       S.bets = d.bets;
       Object.assign(S.cfg, d.cfg);
+      // Seed the clock from init, so even the first shot has a server time.
+      // The ping reply refines it to remove the one-way network delay.
+      if (S.clock.offset == null && Number.isFinite(Number(d.serverNow))) {
+        S.clock.offset = Number(d.serverNow) - performance.now();
+        S.clock.bestRtt = Infinity;
+        S.clock.at = performance.now();
+      }
       S.serverBalance = d.balance;
       S.accountBalance = Number(d.accountBalance || 0);
       if (d.credit) S.credit = d.credit;
