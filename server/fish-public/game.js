@@ -1684,20 +1684,39 @@
     });
     stage.addEventListener('pointermove', (e) => {
       if (!S.cannon || S.modal) return;
+      if (S.firing && e.pointerId === S.firePid && e.pointerType !== 'mouse' && e.buttons === 0) {
+        stop(e);
+        return;
+      }
       if (S.firing ? e.pointerId !== S.firePid : e.pointerType !== 'mouse') return;
       const p = toWorld(e.clientX, e.clientY);
       if (!S.firing && inDock(p)) return;
       aimAt(p);
     });
     const stop = (e) => {
-      if (e.pointerId === S.firePid) {
-        S.firing = false;
-        S.firePid = null;
-      }
+      if (!S.firing && S.firePid === null) return;
+      if (e && e.pointerId !== undefined && S.firePid !== 'key' && e.pointerId !== S.firePid) return;
+      S.firing = false;
+      S.firePid = null;
+    };
+    const stopTouch = () => {
+      if (S.firePid === 'key') return;
+      S.firing = false;
+      S.firePid = null;
     };
     stage.addEventListener('pointerup', stop);
     stage.addEventListener('pointercancel', stop);
-    window.addEventListener('blur', () => { S.firing = false; });
+    stage.addEventListener('lostpointercapture', stop);
+    // A long hold can drop pointer capture on some phones. Listen for the
+    // release on the whole window too, so shooting always stops on let go.
+    window.addEventListener('pointerup', stop, true);
+    window.addEventListener('pointercancel', stop, true);
+    window.addEventListener('touchend', stopTouch, true);
+    window.addEventListener('touchcancel', stopTouch, true);
+    window.addEventListener('blur', () => { S.firing = false; S.firePid = null; });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && S.firePid !== 'key') { S.firing = false; S.firePid = null; }
+    });
     document.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('gesturestart', (e) => e.preventDefault());
 

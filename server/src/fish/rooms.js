@@ -801,17 +801,6 @@ async function attach(nsp) {
       broadcastPlayer(socket);
     });
 
-    // Shoot, hit and miss must be handled in the order the phone sent them.
-    // The phone now sends `hit` at once, without waiting for the `shoot`
-    // answer; this queue still charges the bet before the hit is checked.
-    let fishQueue = Promise.resolve();
-    const enqueue = (task) => {
-      fishQueue = fishQueue
-        .then(task)
-        .catch((err) => console.error('[game] fish queue error:', err));
-      return fishQueue;
-    };
-
     // Small clock reply so the phone can line up its draw clock with this one.
     socket.on('time', (_msg, cb) => {
       if (typeof cb === 'function') cb(Date.now());
@@ -821,6 +810,7 @@ async function attach(nsp) {
       const pending = socket.data.pendingShots;
       const roomId = socket.data.roomId;
       let shotId = null;
+      let settleReady = null;
       try {
         const bet = Number(msg && msg.bet);
         shotId = msg && typeof msg.shotId === 'string' ? msg.shotId.slice(0, 24) : null;
@@ -847,14 +837,25 @@ async function attach(nsp) {
         socket.data.lastShotAt = now;
         const firedAt = clampClientTime(msg && msg.firedAt, now);
 
-        pending.set(shotId, { bet, at: now, firedAt, angle, bounds, paid: false });
-        const balance = await fishBet(user.id, bet);
+        // Each shot charges independently. A hit for this shot waits only for
+        // this shot's bet write, not for other shots or kills in a queue.
+        const shot = { bet, at: now, firedAt, angle, bounds, paid: false, ready: null };
+        shot.ready = new Promise((resolve) => { settleReady = resolve; });
+        pending.set(shotId, shot);
+        let balance;
+        try {
+          balance = await fishBet(user.id, bet);
+        } catch (err) {
+          settleReady(false);
+          throw err;
+        }
         if (balance === null) {
-          pending.delete(shotId);
+          if (pending.get(shotId) === shot) pending.delete(shotId);
+          settleReady(false);
           return cb({ error: 'Not enough points' });
         }
-        const shot = pending.get(shotId);
-        if (shot) shot.paid = true;
+        shot.paid = true;
+        settleReady(true);
         rng.recordBet(bet);
         socket.data.points = balance;
         socket.data.bet = bet;
@@ -866,6 +867,7 @@ async function attach(nsp) {
         // station and bounce it inside the shooter's screen bounds.
         socket.to(roomId).emit('shot', { by: user.username, seat: socket.data.seat, angle, bet, bounds });
       } catch (err) {
+        if (settleReady) settleReady(false);
         if (shotId) pending.delete(shotId);
         console.error('[game] shoot error:', err);
         cb({ error: 'Server error' });
@@ -881,13 +883,12 @@ async function attach(nsp) {
 
     socket.on('shoot', (msg, cb) => {
       if (typeof cb !== 'function') return;
-      const receivedAt = Date.now();
-      enqueue(() => handleShoot(msg, cb, receivedAt));
+      handleShoot(msg, cb, Date.now());
     });
-    socket.on('miss', (msg) => enqueue(() => handleMiss(msg)));
+    socket.on('miss', (msg) => handleMiss(msg));
     socket.on('hit', (msg, cb) => {
       if (typeof cb !== 'function') return;
-      enqueue(() => handleHit(msg, cb));
+      handleHit(msg, cb);
     });
 
     const handleHit = async (msg, cb) => {
@@ -902,6 +903,11 @@ async function attach(nsp) {
 
         const shot = pending.get(shotId);
         if (!shot) return cb({ error: 'Unknown shot' });
+        // A hit can arrive before its own bet write has finished. Wait only
+        // for this shot's charge, then check again that no miss, disconnect
+        // or other event took this shot while waiting.
+        if (!shot.paid) await shot.ready;
+        if (pending.get(shotId) !== shot || !shot.paid) return cb({ error: 'Unknown shot' });
         const now = Date.now();
         if (now - shot.at > SHOT_TTL_MS) {
           pending.delete(shotId);
