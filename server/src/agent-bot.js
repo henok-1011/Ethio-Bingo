@@ -263,8 +263,8 @@ function overviewText(data) {
     `💰 ጠቅላላ ገቢ: ${etbText(agent.totalEarned)}\n` +
     `💵 ያለው ኮሚሽን: ${etbText(agent.commissionBalance)}\n` +
     `⏳ በመጠባበቅ ላይ ያለ ወጪ: ${etbText(pendingWithdrawals)}\n` +
-    `🎟️ በእያንዳንዱ ካርድ ግዢ: ${etbText(cardCommission)}\n\n` +
-    'ℹ️ ኮሚሽን የሚገኘው ተጠሪዎ ካርድ ሲገዛ ብቻ ነው። ካርዱ ከተመለሰ ኮሚሽኑ ይቀነሳል።'
+    `🎟️ በእያንዳንዱ ካርድ ግዢ (በጥሬ ገንዘብ): ${etbText(cardCommission)}\n\n` +
+    'ℹ️ ኮሚሽን የሚገኘው ተጠሪዎ ካርድ በጥሬ ገንዘብ ሲገዛ ብቻ ነው። በቦናስ ገንዘብ የተገዛ ካርድ ኮሚሽን አይከፍልም። ካርዱ ከተመለሰ ኮሚሽኑ ይቀነሳል።'
   );
 }
 

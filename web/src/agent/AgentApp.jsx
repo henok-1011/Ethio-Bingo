@@ -261,7 +261,7 @@ export default function AgentApp() {
                 <div className="stat-card">
                   <span>Per card purchase</span>
                   <strong>{etb(config.cardCommission)} ETB</strong>
-                  <small>Only when a referred player buys a card</small>
+                  <small>Only on cash card purchases</small>
                 </div>
               </div>
 
@@ -277,8 +277,9 @@ export default function AgentApp() {
                   </button>
                 </div>
                 <p className="fine-print">
-                  Attribution is permanent. You earn {etb(config.cardCommission)} ETB only when a referred player
-                  successfully buys a card; if that card is refunded, the commission is reversed.
+                  Attribution is permanent. You earn {etb(config.cardCommission)} ETB only on the cash part of a card
+                  a referred player buys. Bonus money pays no commission. If that card is refunded, the commission
+                  is reversed.
                 </p>
               </section>
 
@@ -290,8 +291,9 @@ export default function AgentApp() {
                   <div>
                     <span className="rule-amount">{etb(config.cardCommission)} ETB</span>
                     <p>
-                      For each card a referred player buys successfully. No deposit, activity, or other commission
-                      is paid. A refunded card reverses its commission.
+                      For the cash part of each card a referred player buys successfully. Cards bought with bonus
+                      money pay no commission. No deposit, activity, or other commission is paid. A refunded card
+                      reverses its commission.
                     </p>
                   </div>
                 </div>
@@ -513,7 +515,7 @@ export default function AgentApp() {
                 <div>
                   <h4>Story / banner text</h4>                    <p className="muted small">
                       Use your referral link in every post. Players who sign up through it are permanently linked to your
-                      agent account — you earn {etb(config.cardCommission)} ETB each time they buy a card.
+                      agent account — you earn {etb(config.cardCommission)} ETB each time they buy a card with cash.
                     </p>
                   <button type="button" className="link-btn" onClick={() => copyText(agent.referralLink)}>
                     Copy link only

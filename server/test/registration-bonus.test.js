@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from '../src/settings.js';
 import {
+  cashStakePerCard,
   playBonusText,
   registrationBonusSantim,
   registrationBonusText,
@@ -67,6 +68,13 @@ test('card purchases use bonus first and then cash', () => {
     cashUsed: 0,
     enough: true,
   });
+});
+
+test('multi-card purchases carry cash on the last cards after bonus', () => {
+  assert.deepEqual(cashStakePerCard(2, 2000, 3000), [1000, 2000]);
+  assert.deepEqual(cashStakePerCard(2, 2000, 4000), [2000, 2000]);
+  assert.deepEqual(cashStakePerCard(2, 2000, 2000), [0, 2000]);
+  assert.deepEqual(cashStakePerCard(2, 2000, 0), [0, 0]);
 });
 
 test('refunds return bonus-funded stake before cash', () => {

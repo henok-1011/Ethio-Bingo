@@ -145,7 +145,8 @@ test('an active agent gets the Amharic menu, overview, marketing link and portal
     assert.equal(overview.handled, true);
     assert.match(overview.replies[0].text, /ጠቅላላ ገቢ: 500\.00 ብር/);
     assert.match(overview.replies[0].text, /ያለው ኮሚሽን: 123\.45 ብር/);
-    assert.match(overview.replies[0].text, /በእያንዳንዱ ካርድ ግዢ: 0\.50 ብር/);
+    assert.match(overview.replies[0].text, /በእያንዳንዱ ካርድ ግዢ \(በጥሬ ገንዘብ\): 0\.50 ብር/);
+    assert.match(overview.replies[0].text, /በቦናስ ገንዘብ የተገዛ ካርድ ኮሚሽን አይከፍልም/);
     assert.match(overview.replies[0].text, /ጠቅላላ ተጠሪዎች: 0/);
 
     const marketing = await send(ctx.telegramId, AGENT_MENU.MARKETING);

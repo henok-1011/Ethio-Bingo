@@ -19,6 +19,19 @@ export function splitBonusStake(totalSantim, cashBalanceSantim, bonusBalanceSant
   return { total, bonusUsed, cashUsed, enough: cashAvailable >= cashUsed };
 }
 
+/**
+ * Cash part of each card in a single purchase. Bonus money is used first, so
+ * the last cards carry the cash. Returns santim aligned with the card order.
+ */
+export function cashStakePerCard(cardCount, stakeSantim, cashUsedSantim) {
+  const count = Math.max(0, Math.floor(Number(cardCount) || 0));
+  const stake = Math.max(0, Math.round(Number(stakeSantim) || 0));
+  const cash = Math.max(0, Math.min(count * stake, Math.round(Number(cashUsedSantim) || 0)));
+  return Array.from({ length: count }, (_, index) =>
+    Math.max(0, Math.min(stake, cash - (count - 1 - index) * stake)),
+  );
+}
+
 /** Refund bonus-funded stake back to bonus before returning cash. */
 export function splitBonusRefund(refundSantim, bonusStakeSantim) {
   const refund = Math.max(0, Math.round(Number(refundSantim) || 0));

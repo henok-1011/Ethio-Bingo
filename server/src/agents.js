@@ -87,11 +87,27 @@ export async function linkReferral(user, rawCode) {
 }
 
 /**
- * Credits the configured per-card commission for every successfully purchased
- * card. The returned array is aligned with the purchased card slots so a
- * deselection can reverse the exact transaction later.
+ * Credits the configured per-card commission on the cash part of every
+ * purchased card. Bonus money pays no commission. The returned array is aligned
+ * with the purchased card slots so a deselection can reverse the exact
+ * transaction later.
  */
-export async function creditCardPurchaseCommissions({ user, gameId, slots }) {
+export function cardCommissionForCashSantim(perCardSantim, cashSantim, stakeSantim) {
+  const perCard = Math.max(0, Math.floor(Number(perCardSantim) || 0));
+  const stake = Math.max(0, Math.round(Number(stakeSantim) || 0));
+  const cash = Math.max(0, Math.min(stake, Math.round(Number(cashSantim) || 0)));
+  if (!perCard || !stake || !cash) return 0;
+  if (cash >= stake) return perCard;
+  return Math.floor((perCard * cash) / stake);
+}
+
+export async function creditCardPurchaseCommissions({
+  user,
+  gameId,
+  slots,
+  cashStakes = [],
+  stakeSantim = 0,
+}) {
   const cardSlots = Array.isArray(slots)
     ? slots.map((slot) => Math.floor(Number(slot))).filter((slot) => Number.isFinite(slot))
     : [];
@@ -102,9 +118,14 @@ export async function creditCardPurchaseCommissions({ user, gameId, slots }) {
   const commissionSantim = agentCardCommissionSantim();
   if (!commissionSantim) return cardSlots.map(() => null);
 
+  const slotCommissions = cardSlots.map((_, index) =>
+    cardCommissionForCashSantim(commissionSantim, cashStakes[index] ?? 0, stakeSantim),
+  );
+  const total = slotCommissions.reduce((sum, amount) => sum + amount, 0);
+  if (total <= 0) return cardSlots.map(() => null);
+
   try {
     const result = await prisma.$transaction(async (tx) => {
-      const total = cardPurchaseCommissionSantim(cardSlots.length, commissionSantim);
       const agent = await tx.agent.update({
         where: { id: user.referredByAgentId },
         data: {
@@ -114,15 +135,20 @@ export async function creditCardPurchaseCommissions({ user, gameId, slots }) {
       });
 
       const transactionIds = [];
-      for (const slot of cardSlots) {
+      for (let index = 0; index < cardSlots.length; index += 1) {
+        const amount = slotCommissions[index];
+        if (amount <= 0) {
+          transactionIds.push(null);
+          continue;
+        }
         const row = await tx.agentTransaction.create({
           data: {
             agentId: agent.id,
             type: 'card_purchase_commission',
-            amount: commissionSantim,
+            amount,
             referenceUserId: user.id,
             status: 'completed',
-            note: cardCommissionNote(gameId, slot),
+            note: cardCommissionNote(gameId, cardSlots[index]),
           },
         });
         transactionIds.push(row.id);

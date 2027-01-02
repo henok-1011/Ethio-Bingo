@@ -890,9 +890,10 @@ export default function GameControl({ token }) {
           </div>
           <form className="settings-form" onSubmit={saveSettings}>
             <div className="notice">
-              Commission: <strong>{etb(Number(form.agentCardCommission) * 100)} ETB</strong> for every successful
-              card purchase by a referred player. No deposit, activity, or gameplay commission is paid. Deselecting
-              or refunding a card reverses that card&apos;s commission.
+              Commission: <strong>{etb(Number(form.agentCardCommission) * 100)} ETB</strong> per card, paid only
+              on the cash part of a successful card purchase by a referred player. Bonus money pays no commission.
+              No deposit, activity, or gameplay commission is paid. Deselecting or refunding a card reverses that
+              card&apos;s commission.
             </div>
             <div className="field-row">
               <label className="field">

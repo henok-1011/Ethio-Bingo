@@ -208,7 +208,7 @@ status, transaction reference and receiving account. Verification rules:
 - unreadable pages, CBE PDF receipts, account mismatches and amounts above the threshold create a
   `PENDING_REVIEW` deposit, approved or rejected in **Admin → Withdrawals → Deposit review** (the
   admin sees the receipt link and can enter the amount);
-- deposits do not pay agent commission; only successful card purchases do.
+- deposits do not pay agent commission; only the cash part of successful card purchases does.
 
 Telebirr's receipt page is sometimes reachable only from Ethiopian networks and CBE's public API
 headers are undocumented; both failures fall back to manual review rather than crediting money, and
@@ -224,20 +224,21 @@ Withdrawals are always manual: request reserves the balance, admin sends money, 
 ## 6. Agent referral & commissions
 
 Attribution is permanent (`users.referredByAgentId` + `referrals` row) and self-referral is blocked.
-The agent commission is a configurable **per-card rate, 0.50 ETB by default**, for every successful
-card purchase by a referred player. Admins set it in **Admin → Game Control → Agent commission
-settings**, entered in ETB (0.50 = 50 santim). Deposits, activity levels, gameplay stakes and all
-other events pay no commission. If a card is deselected or refunded in the waiting window, its
-commission is reversed.
+The agent commission is a configurable **per-card rate, 0.50 ETB by default**, paid only on the
+cash part of a successful card purchase by a referred player. Bonus money pays no agent commission:
+a card bought fully with bonus pays 0, and a mixed bonus + cash card pays the rate pro rata for its
+cash part. Admins set it in **Admin → Game Control → Agent commission settings**, entered in ETB
+(0.50 = 50 santim). Deposits, activity levels, gameplay stakes and all other events pay no
+commission. If a card is deselected or refunded in the waiting window, its commission is reversed.
 
 | Event | Formula | Default |
 |-------|---------|---------|
-| Card purchase commission | `cardCount * agentCardCommission` | 0.50 ETB per card (configurable) |
+| Card purchase commission | `agentCardCommission` pro rata on each card's cash part | 0.50 ETB per full-cash card (configurable) |
 | Minimum agent withdrawal | `agentMinWithdraw` | 50 ETB |
 
-A referred user becomes “active” on their first paid stake. Each card purchase creates a separate
-`agent_transactions` row and increases `commissionBalance`/`totalEarned`; refunds create a reversal
-row and reduce both balances. The agent and admin can see the full ledger. Agent withdrawals use the
+A referred user becomes “active” on their first paid stake. Each cash-funded card purchase creates a
+separate `agent_transactions` row and increases `commissionBalance`/`totalEarned`; bonus-only cards
+create no row; refunds create a reversal row and reduce both balances. The agent and admin can see the full ledger. Agent withdrawals use the
 same reserve → approve/reject flow as player withdrawals.
 
 **Agent dashboard (`/agent`):** referral link with copy button, overview KPIs, referral table with

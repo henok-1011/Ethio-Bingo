@@ -23,7 +23,7 @@ import {
   chooseForcedNumber,
   createForcedPlan,
 } from './forced-draw.js';
-import { splitBonusRefund, splitBonusStake } from './registration-bonus.js';
+import { cashStakePerCard, splitBonusRefund, splitBonusStake } from './registration-bonus.js';
 import { recordStreakPlay } from './streak.js';
 
 // Cards are numbered 1..432. Every number is a distinct card and a number
@@ -1405,6 +1405,8 @@ export async function joinRound(user, selection = []) {
       user: fresh,
       gameId: round.id,
       slots,
+      cashStakes: cashStakePerCard(slots.length, round.stake, split.cashUsed),
+      stakeSantim: round.stake,
     });
     const previousCommissionTxIds = Array.from({ length: previousCardCount }, (_, index) =>
       Array.isArray(player.commissionTxIds) ? player.commissionTxIds[index] ?? null : null,

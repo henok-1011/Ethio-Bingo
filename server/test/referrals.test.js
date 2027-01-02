@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   agentCardCommissionSantim,
+  cardCommissionForCashSantim,
   cardCommissionNote,
   cardPurchaseCommissionSantim,
   makeReferralCode,
@@ -22,6 +23,14 @@ test('agent commission follows the configured per-card rate', () => {
   assert.equal(agentCardCommissionSantim({ agentCardCommission: '-5' }), 0);
   assert.equal(cardPurchaseCommissionSantim(3, 125), 375);
   assert.equal(cardPurchaseCommissionSantim(3, 0), 0);
+});
+
+test('bonus money pays no agent commission', () => {
+  assert.equal(cardCommissionForCashSantim(50, 2000, 2000), 50);
+  assert.equal(cardCommissionForCashSantim(50, 1000, 2000), 25);
+  assert.equal(cardCommissionForCashSantim(50, 0, 2000), 0);
+  assert.equal(cardCommissionForCashSantim(0, 2000, 2000), 0);
+  assert.equal(cardCommissionForCashSantim(50, 2000, 0), 0);
 });
 
 test('commission notes identify the game and card for audit and reversal', () => {
